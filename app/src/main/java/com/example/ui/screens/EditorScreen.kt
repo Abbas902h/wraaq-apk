@@ -105,6 +105,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -122,6 +124,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
@@ -185,6 +188,7 @@ fun EditorScreen(
     BackHandler { onBack() }
 
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     val doc = uiState.document ?: return
     val activeParagraph = remember(
         uiState.document,
@@ -261,6 +265,7 @@ fun EditorScreen(
                 if (uiState.isEditMode) {
                     IconButton(
                         onClick = {
+                            focusManager.clearFocus(force = true)
                             viewModel.saveCurrentDocument(embedFonts = true)
                             viewModel.setEditMode(false)
                             selectedImageBlockIndex = null
@@ -313,7 +318,10 @@ fun EditorScreen(
                     }
 
                     IconButton(
-                        onClick = { showInsertSheet = true },
+                        onClick = {
+                            focusManager.clearFocus(force = true)
+                            showInsertSheet = true
+                        },
                         modifier = Modifier.testTag("editor_insert_button"),
                     ) { Icon(Icons.Outlined.Add, contentDescription = "إدراج") }
 
@@ -639,6 +647,7 @@ fun EditorScreen(
                             isEditMode = uiState.isEditMode,
                             activeFlowKey = uiState.activeFlowKey,
                             activeSelection = uiState.activeSelection,
+                            selectionSyncToken = uiState.selectionSyncToken,
                             activeCell = uiState.activeCell,
                             selectedTableId = uiState.selectedTableId,
                             selectedImageBlockIndex = selectedImageBlockIndex,
@@ -711,6 +720,9 @@ fun EditorScreen(
                 }
             } else {
                 // ---- SEAMLESS MOBILE CONTINUOUS FLOW (Virtualized LazyColumn, Zero Lag!) ----
+                val safeSegments = remember(uiState.segments) {
+                    uiState.segments.distinctBy { it.key }
+                }
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
@@ -724,7 +736,7 @@ fun EditorScreen(
                     ),
                 ) {
                     itemsIndexed(
-                        items = uiState.segments,
+                        items = safeSegments,
                         key = { _, seg -> seg.key },
                     ) { _, seg ->
                         RenderDocumentSegment(
@@ -735,6 +747,7 @@ fun EditorScreen(
                             isEditMode = uiState.isEditMode,
                             activeFlowKey = uiState.activeFlowKey,
                             activeSelection = uiState.activeSelection,
+                            selectionSyncToken = uiState.selectionSyncToken,
                             activeCell = uiState.activeCell,
                             selectedTableId = uiState.selectedTableId,
                             selectedImageBlockIndex = selectedImageBlockIndex,
@@ -939,9 +952,18 @@ fun EditorScreen(
     if (showInsertSheet) {
         InsertBlockSheet(
             onInsertImage = onPickImage,
-            onInsertTableCustom = { showTableSizeDialog = true },
-            onInsertHorizontalRule = viewModel::insertHorizontalRule,
-            onInsertPageBreak = viewModel::insertPageBreak,
+            onInsertTableCustom = {
+                focusManager.clearFocus(force = true)
+                showTableSizeDialog = true
+            },
+            onInsertHorizontalRule = {
+                focusManager.clearFocus(force = true)
+                viewModel.insertHorizontalRule()
+            },
+            onInsertPageBreak = {
+                focusManager.clearFocus(force = true)
+                viewModel.insertPageBreak()
+            },
             onInsertLink = { showLinkDialog = true },
             onInsertComment = { showCommentsSheet = true },
             onOpenHeaderFooter = { showHeaderFooterDialog = true },
@@ -1111,6 +1133,7 @@ private fun PrintedPaperPageCard(
     isEditMode: Boolean,
     activeFlowKey: String?,
     activeSelection: TextRange,
+    selectionSyncToken: Long,
     activeCell: ActiveCellRef?,
     selectedTableId: String?,
     selectedImageBlockIndex: Int?,
@@ -1174,43 +1197,49 @@ private fun PrintedPaperPageCard(
                 }
 
                 // Printable Body Segments for this specific paper page
+                val safePageSegments = remember(page.segments) {
+                    page.segments.distinctBy { it.key }
+                }
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(start = marginStartDp, end = marginEndDp),
                 ) {
-                    page.segments.forEach { seg ->
-                        RenderDocumentSegment(
-                            seg = seg,
-                            doc = doc,
-                            listNumberOffsets = page.listNumberOffsetByBlockId,
-                            zoomScale = zoomScale,
-                            isEditMode = isEditMode,
-                            activeFlowKey = activeFlowKey,
-                            activeSelection = activeSelection,
-                            activeCell = activeCell,
-                            selectedTableId = selectedTableId,
-                            selectedImageBlockIndex = selectedImageBlockIndex,
-                            selectedBreakBlockIndex = selectedBreakBlockIndex,
-                            findQuery = findQuery,
-                            findMatchCase = findMatchCase,
-                            fonts = fonts,
-                            fontManager = fontManager,
-                            onFocusFlow = onFocusFlow,
-                            onFlowChange = onFlowChange,
-                            onToggleChecklist = onToggleChecklist,
-                            onOpenLink = onOpenLink,
-                            onSelectImage = onSelectImage,
-                            onDeleteBlock = onDeleteBlock,
-                            onSelectBreak = onSelectBreak,
-                            onSelectTableCell = onSelectTableCell,
-                            onCellTextChange = onCellTextChange,
-                            onAddRow = onAddRow,
-                            onDeleteRow = onDeleteRow,
-                            onAddCol = onAddCol,
-                            onDeleteCol = onDeleteCol,
-                            onToggleHeaderRow = onToggleHeaderRow,
-                        )
+                    safePageSegments.forEach { seg ->
+                        key(seg.key) {
+                            RenderDocumentSegment(
+                                seg = seg,
+                                doc = doc,
+                                listNumberOffsets = page.listNumberOffsetByBlockId,
+                                zoomScale = zoomScale,
+                                isEditMode = isEditMode,
+                                activeFlowKey = activeFlowKey,
+                                activeSelection = activeSelection,
+                                selectionSyncToken = selectionSyncToken,
+                                activeCell = activeCell,
+                                selectedTableId = selectedTableId,
+                                selectedImageBlockIndex = selectedImageBlockIndex,
+                                selectedBreakBlockIndex = selectedBreakBlockIndex,
+                                findQuery = findQuery,
+                                findMatchCase = findMatchCase,
+                                fonts = fonts,
+                                fontManager = fontManager,
+                                onFocusFlow = onFocusFlow,
+                                onFlowChange = onFlowChange,
+                                onToggleChecklist = onToggleChecklist,
+                                onOpenLink = onOpenLink,
+                                onSelectImage = onSelectImage,
+                                onDeleteBlock = onDeleteBlock,
+                                onSelectBreak = onSelectBreak,
+                                onSelectTableCell = onSelectTableCell,
+                                onCellTextChange = onCellTextChange,
+                                onAddRow = onAddRow,
+                                onDeleteRow = onDeleteRow,
+                                onAddCol = onAddCol,
+                                onDeleteCol = onDeleteCol,
+                                onToggleHeaderRow = onToggleHeaderRow,
+                            )
+                        }
                     }
                 }
             }
@@ -1254,6 +1283,7 @@ private fun RenderDocumentSegment(
     isEditMode: Boolean,
     activeFlowKey: String?,
     activeSelection: TextRange,
+    selectionSyncToken: Long,
     activeCell: ActiveCellRef?,
     selectedTableId: String?,
     selectedImageBlockIndex: Int?,
@@ -1288,6 +1318,7 @@ private fun RenderDocumentSegment(
                 isEditMode = isEditMode,
                 isActiveFlow = activeFlowKey == seg.key,
                 externalSelection = if (activeFlowKey == seg.key) activeSelection else null,
+                selectionSyncToken = selectionSyncToken,
                 findQuery = findQuery,
                 findMatchCase = findMatchCase,
                 fonts = fonts,
@@ -1399,6 +1430,7 @@ private fun UnifiedTextFlowEditor(
     isEditMode: Boolean,
     isActiveFlow: Boolean,
     externalSelection: TextRange?,
+    selectionSyncToken: Long,
     findQuery: String,
     findMatchCase: Boolean,
     fonts: List<ResolvedFont>,
@@ -1420,22 +1452,38 @@ private fun UnifiedTextFlowEditor(
             )
         )
     }
+    var lastAppliedSyncToken by remember(flow.key) { mutableLongStateOf(selectionSyncToken) }
 
-    LaunchedEffect(combinedText) {
+    // Sync text only when the underlying model truly diverges from local buffer (e.g. Undo/Redo/Insert/Replace)
+    LaunchedEffect(combinedText, selectionSyncToken) {
+        val syncRequested = selectionSyncToken != lastAppliedSyncToken
         if (tfv.text != combinedText) {
-            val safeStart = tfv.selection.start.coerceIn(0, combinedText.length)
-            val safeEnd = tfv.selection.end.coerceIn(0, combinedText.length)
-            tfv = tfv.copy(text = combinedText, selection = TextRange(safeStart, safeEnd))
-        }
-    }
-
-    LaunchedEffect(isActiveFlow, externalSelection) {
-        if (isActiveFlow && externalSelection != null) {
-            val clamped = TextRange(
-                externalSelection.start.coerceIn(0, tfv.text.length),
-                externalSelection.end.coerceIn(0, tfv.text.length),
+            val baseStart = if (isActiveFlow && syncRequested && externalSelection != null) {
+                externalSelection.start
+            } else tfv.selection.start
+            val baseEnd = if (isActiveFlow && syncRequested && externalSelection != null) {
+                externalSelection.end
+            } else tfv.selection.end
+            tfv = TextFieldValue(
+                text = combinedText,
+                selection = TextRange(
+                    baseStart.coerceIn(0, combinedText.length),
+                    baseEnd.coerceIn(0, combinedText.length),
+                ),
+                composition = null,
             )
-            if (tfv.selection != clamped) tfv = tfv.copy(selection = clamped)
+            lastAppliedSyncToken = selectionSyncToken
+        } else if (syncRequested) {
+            if (isActiveFlow && externalSelection != null) {
+                val clamped = TextRange(
+                    externalSelection.start.coerceIn(0, tfv.text.length),
+                    externalSelection.end.coerceIn(0, tfv.text.length),
+                )
+                if (tfv.selection != clamped || tfv.composition != null) {
+                    tfv = tfv.copy(selection = clamped, composition = null)
+                }
+            }
+            lastAppliedSyncToken = selectionSyncToken
         }
     }
 
@@ -1443,8 +1491,41 @@ private fun UnifiedTextFlowEditor(
 
     val safeZoom = zoomScale.takeIf { it.isFinite() }?.coerceIn(0.6f, 2.0f) ?: 1.0f
 
+    // Content-based signature (ignores regenerated TextRun UUIDs so VisualTransformation never thrashes while typing!)
+    val styleSignature = remember(flow.paragraphs) {
+        buildString(flow.paragraphs.size * 32) {
+            flow.paragraphs.forEach { p ->
+                append(p.alignment.ordinal).append(',')
+                append(if (p.isRtl) '1' else '0').append(',')
+                append(p.listType.ordinal).append(',')
+                append(if (p.isChecked) '1' else '0').append(',')
+                append(p.indentStartPt.toInt()).append(',')
+                append(p.lineSpacingMultiplier).append(',')
+                append(p.shadingHex.orEmpty()).append(',')
+                append(if (p.hasBottomBorder) '1' else '0').append(',')
+                append(if (p.hasStartAccentBorder) '1' else '0').append('|')
+                p.textRunsOnly().forEach { r ->
+                    append(r.text.length).append(':')
+                    append(r.fontFamily).append(':')
+                    append(r.fontSizePt).append(':')
+                    append(if (r.isBold) 'B' else '_')
+                    append(if (r.isItalic) 'I' else '_')
+                    append(if (r.isUnderline) 'U' else '_')
+                    append(if (r.isStrikethrough) 'S' else '_')
+                    append(if (r.isSubscript) 'b' else '_')
+                    append(if (r.isSuperscript) 'p' else '_')
+                    append(r.textColorHex).append(':')
+                    append(r.highlightColorHex.orEmpty()).append(':')
+                    append(if (!r.linkUrl.isNullOrBlank()) 'L' else '_')
+                    append(';')
+                }
+                append('\n')
+            }
+        }
+    }
+
     // Full AnnotatedString (with ParagraphStyle) for lightweight Read-mode Text rendering
-    val readStyledAnnotated = remember(flow.paragraphs, findQuery, findMatchCase, fonts, safeZoom) {
+    val readStyledAnnotated = remember(combinedText, styleSignature, findQuery, findMatchCase, fonts, safeZoom) {
         runCatching {
             buildStyledFlowAnnotatedString(
                 raw = combinedText,
@@ -1460,18 +1541,20 @@ private fun UnifiedTextFlowEditor(
     }
 
     // Crash-proof VisualTransformation for BasicTextField:
-    // ALWAYS operates on `input.text` directly (guaranteed exact length match with OffsetMapping.Identity)
-    // and omits ParagraphStyle inside BasicTextField to prevent MultiParagraph/OEM Compose crashes!
-    val visualTransformation = remember(flow.paragraphs, findQuery, findMatchCase, fonts, safeZoom, combinedText) {
+    // Keyed on UUID-free styleSignature so IME composing & word deletion stay silky and rock-solid!
+    val latestParagraphs = androidx.compose.runtime.rememberUpdatedState(flow.paragraphs)
+    val latestCombinedText = androidx.compose.runtime.rememberUpdatedState(combinedText)
+    val visualTransformation = remember(styleSignature, findQuery, findMatchCase, fonts, safeZoom) {
         VisualTransformation { input ->
             val rawInput = input.text
-            if (rawInput != combinedText || rawInput.isEmpty()) {
-                return@VisualTransformation TransformedText(input, OffsetMapping.Identity)
+            val currentCombined = latestCombinedText.value
+            if (rawInput.isEmpty() || rawInput != currentCombined) {
+                return@VisualTransformation TransformedText(AnnotatedString(rawInput), OffsetMapping.Identity)
             }
             val transformed = runCatching {
                 buildStyledFlowAnnotatedString(
                     raw = rawInput,
-                    paragraphs = flow.paragraphs,
+                    paragraphs = latestParagraphs.value,
                     findQuery = findQuery,
                     findMatchCase = findMatchCase,
                     zoomScale = safeZoom,
@@ -1479,9 +1562,9 @@ private fun UnifiedTextFlowEditor(
                     fonts = fonts,
                     includeParagraphStyles = false,
                 )
-            }.getOrElse { input }
+            }.getOrElse { AnnotatedString(rawInput) }
             if (transformed.length != rawInput.length) {
-                TransformedText(input, OffsetMapping.Identity)
+                TransformedText(AnnotatedString(rawInput), OffsetMapping.Identity)
             } else {
                 TransformedText(transformed, OffsetMapping.Identity)
             }
@@ -1530,6 +1613,8 @@ private fun UnifiedTextFlowEditor(
                 .drawBehind {
                     val activeLayout = layout ?: return@drawBehind
                     if (activeLayout.lineCount <= 0) return@drawBehind
+                    val expectedText = if (isEditMode) tfv.text else readStyledAnnotated.text
+                    if (activeLayout.layoutInput.text.text != expectedText) return@drawBehind
                     val docLen = activeLayout.layoutInput.text.length
                     val maxLineIdx = activeLayout.lineCount - 1
                     runCatching {
@@ -1650,7 +1735,7 @@ private fun UnifiedTextFlowEditor(
             }
 
             // Bullet/Number labels & interactive Checklist checkboxes aligned via TextLayoutResult
-            if (layout != null && layout.lineCount > 0 && !isEditMode) {
+            if (layout != null && layout.lineCount > 0 && !isEditMode && layout.layoutInput.text.text == readStyledAnnotated.text) {
                 val docLen = layout.layoutInput.text.length
                 val maxLineIdx = layout.lineCount - 1
                 flow.paragraphs.forEachIndexed { pIdx, p ->
@@ -1698,7 +1783,7 @@ private fun UnifiedTextFlowEditor(
                         )
                     }
                 }
-            } else if (layout != null && layout.lineCount > 0 && isEditMode) {
+            } else if (layout != null && layout.lineCount > 0 && isEditMode && layout.layoutInput.text.text == tfv.text) {
                 // In Edit Mode only show checklist toggle chips / bullets safely without crashing on transient text changes
                 val docLen = layout.layoutInput.text.length
                 val maxLineIdx = layout.lineCount - 1
@@ -1811,9 +1896,16 @@ private fun buildStyledFlowAnnotatedString(
             tRuns.forEach { run ->
                 val len = run.text.length
                 if (len <= 0 || runCursor >= raw.length) return@forEach
-                val rStart = runCursor.coerceIn(0, raw.length)
-                val rEnd = (runCursor + len).coerceIn(rStart, raw.length)
+                var rStart = runCursor.coerceIn(0, raw.length)
+                var rEnd = (runCursor + len).coerceIn(rStart, raw.length)
                 runCursor = rEnd
+                // Never split UTF-16 surrogate pairs
+                if (rStart > 0 && rStart < raw.length && Character.isLowSurrogate(raw[rStart]) && Character.isHighSurrogate(raw[rStart - 1])) {
+                    rStart--
+                }
+                if (rEnd > 0 && rEnd < raw.length && Character.isLowSurrogate(raw[rEnd]) && Character.isHighSurrogate(raw[rEnd - 1])) {
+                    rEnd++
+                }
                 if (rEnd <= rStart) return@forEach
 
                 val isLink = !run.linkUrl.isNullOrBlank()
@@ -1956,6 +2048,8 @@ private fun InteractiveTableBlockEditor(
                             val cellTextColor = parseHexColorSafe(firstRun?.textColorHex, Color(0xFF1A2124))
                             val cellFont = fontManager.getComposeFontFamily(firstRun?.fontFamily, fonts)
 
+                            val safeTableZoom = zoomScale.takeIf { it.isFinite() }?.coerceIn(0.6f, 2.0f) ?: 1.0f
+                            val safeCellFontSp = ((firstRun?.fontSizePt ?: 12f) * safeTableZoom).takeIf { it.isFinite() }?.coerceIn(8f, 48f) ?: 12f
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
@@ -1971,7 +2065,7 @@ private fun InteractiveTableBlockEditor(
                                         text = cell.plainText,
                                         style = TextStyle(
                                             fontFamily = cellFont,
-                                            fontSize = ((firstRun?.fontSizePt ?: 12f) * zoomScale).sp,
+                                            fontSize = safeCellFontSp.sp,
                                             fontWeight = if (firstRun?.isBold == true || row.isHeader) FontWeight.Bold else FontWeight.Normal,
                                             color = cellTextColor,
                                             textAlign = when (firstP?.alignment) {
@@ -1988,7 +2082,7 @@ private fun InteractiveTableBlockEditor(
                                         onValueChange = { onCellTextChange(rIdx, cIdx, it) },
                                         textStyle = TextStyle(
                                             fontFamily = cellFont,
-                                            fontSize = ((firstRun?.fontSizePt ?: 12f) * zoomScale).sp,
+                                            fontSize = safeCellFontSp.sp,
                                             fontWeight = if (firstRun?.isBold == true || row.isHeader) FontWeight.Bold else FontWeight.Normal,
                                             color = cellTextColor,
                                             textAlign = when (firstP?.alignment) {

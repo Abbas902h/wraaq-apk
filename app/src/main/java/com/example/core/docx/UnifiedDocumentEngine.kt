@@ -106,13 +106,20 @@ object UnifiedDocumentEngine {
 
         var chunkCounter = 0
 
+        val usedKeys = HashSet<String>()
+
         fun flushTextFlow() {
             if (pendingParagraphs.isNotEmpty()) {
                 val firstId = pendingParagraphs.first().id
                 val cIdx = chunkCounter++
+                var key = "flow_${cIdx}_$firstId"
+                if (!usedKeys.add(key)) {
+                    key = "flow_${cIdx}_${firstId}_${UUID.randomUUID().toString().take(6)}"
+                    usedKeys.add(key)
+                }
                 segments.add(
                     DocumentSegment.TextFlow(
-                        key = "flow_${cIdx}_$firstId",
+                        key = key,
                         blockIndices = pendingIndices.toList(),
                         paragraphs = pendingParagraphs.toList(),
                     )
@@ -186,13 +193,20 @@ object UnifiedDocumentEngine {
 
         var chunkCounter = 0
 
+        val usedKeys = HashSet<String>()
+
         fun flushTextFlow() {
             if (pendingParagraphs.isNotEmpty()) {
                 val firstId = pendingParagraphs.first().id
                 val cIdx = chunkCounter++
+                var key = "flow_${cIdx}_$firstId"
+                if (!usedKeys.add(key)) {
+                    key = "flow_${cIdx}_${firstId}_${UUID.randomUUID().toString().take(6)}"
+                    usedKeys.add(key)
+                }
                 segments.add(
                     DocumentSegment.TextFlow(
-                        key = "flow_${cIdx}_$firstId",
+                        key = key,
                         blockIndices = pendingIndices.toList(),
                         paragraphs = pendingParagraphs.toList(),
                     )
@@ -297,6 +311,7 @@ object UnifiedDocumentEngine {
     ): DocxDocumentModel {
         val oldText = flow.combinedText
         if (oldText == newText) return doc
+        if (flow.paragraphs.isEmpty() || flow.blockIndices.isEmpty()) return doc
 
         // Flatten all old runs with their owning paragraph index so formatting follows text accurately
         data class IndexedCharStyle(
@@ -494,10 +509,41 @@ object UnifiedDocumentEngine {
         val firstBlockIdx = flow.blockIndices.first().coerceIn(0, mutableBlocks.size)
         val lastBlockIdx = flow.blockIndices.last().coerceIn(firstBlockIdx, (mutableBlocks.size - 1).coerceAtLeast(firstBlockIdx))
         val before = if (firstBlockIdx > 0) mutableBlocks.subList(0, firstBlockIdx).toList() else emptyList()
-        val after = if (lastBlockIdx + 1 < mutableBlocks.size) {
+        val after = if (mutableBlocks.isNotEmpty() && lastBlockIdx + 1 < mutableBlocks.size) {
             mutableBlocks.subList(lastBlockIdx + 1, mutableBlocks.size).toList()
         } else emptyList()
         return doc.copy(blocks = before + rebuilt + after)
+    }
+
+    /**
+     * Patches a single [DocumentSegment.TextFlow] in-place after an edit without waiting for full
+     * document re-pagination, keeping `segments` and `pages` 100% synchronized with `doc.blocks`.
+     * Returns null if structural boundaries shifted and a full recompute is required.
+     */
+    fun applyFlowEditReturningFlow(
+        doc: DocxDocumentModel,
+        flow: DocumentSegment.TextFlow,
+        newText: String,
+    ): Pair<DocxDocumentModel, DocumentSegment.TextFlow?> {
+        val updatedDoc = applyFlowEdit(doc, flow, newText)
+        if (updatedDoc === doc) return doc to flow
+        val deltaBlocks = updatedDoc.blocks.size - doc.blocks.size
+        val firstIdx = flow.blockIndices.firstOrNull() ?: return updatedDoc to null
+        val newCount = flow.blockIndices.size + deltaBlocks
+        if (newCount <= 0 || firstIdx < 0 || firstIdx + newCount > updatedDoc.blocks.size) {
+            return updatedDoc to null
+        }
+        val newIndices = (firstIdx until (firstIdx + newCount)).toList()
+        val newParagraphs = newIndices.mapNotNull { updatedDoc.blocks.getOrNull(it) as? DocBlock.Paragraph }
+        if (newParagraphs.size != newCount) {
+            return updatedDoc to null
+        }
+        val updatedFlow = DocumentSegment.TextFlow(
+            key = flow.key,
+            blockIndices = newIndices,
+            paragraphs = newParagraphs,
+        )
+        return updatedDoc to updatedFlow
     }
 
     /**

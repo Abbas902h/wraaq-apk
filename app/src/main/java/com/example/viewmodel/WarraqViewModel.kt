@@ -86,6 +86,7 @@ data class EditorUiState(
     val usedFonts: Set<String> = emptySet(),
     val activeFlowKey: String? = null,
     val activeSelection: TextRange = TextRange.Zero,
+    val selectionSyncToken: Long = 0L,
     val activeCell: ActiveCellRef? = null,
     val selectedTableId: String? = null,
     val isEditMode: Boolean = true,
@@ -151,6 +152,7 @@ class WarraqViewModel(application: Application) : AndroidViewModel(application) 
     private val maxHistory = 30
     private var lastTypingUndoTime = 0L
     private var recomputeJob: Job? = null
+    private var recomputeGeneration = 0L
     private var autoSaveJob: Job? = null
 
     init {
@@ -363,51 +365,122 @@ class WarraqViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
+    private fun computeDerivedStateSafe(
+        doc: DocxDocumentModel,
+        findQuery: String,
+        matchCase: Boolean,
+    ): DerivedDocSnapshot = runCatching {
+        computeDerivedState(doc, findQuery, matchCase)
+    }.getOrElse {
+        val safeSegs = runCatching { UnifiedDocumentEngine.segmentize(doc.blocks) }.getOrDefault(emptyList())
+        DerivedDocSnapshot(
+            segments = safeSegs,
+            pages = emptyList(),
+            outline = emptyList(),
+            wordCount = 0,
+            charCount = 0,
+            paraCount = doc.blocks.size,
+            usedFonts = setOf(doc.lastKnownDefaultFont),
+            findMatches = emptyList(),
+        )
+    }
+
+    private fun resolveSafeActiveFlowAndSelection(
+        curFlowKey: String?,
+        curSelection: TextRange,
+        pageViewMode: Boolean,
+        segments: List<DocumentSegment>,
+        pages: List<PaginatedPage>,
+    ): Pair<String?, TextRange> {
+        val allFlows = if (pageViewMode && pages.isNotEmpty()) {
+            pages.flatMap { it.segments }.filterIsInstance<DocumentSegment.TextFlow>()
+        } else {
+            segments.filterIsInstance<DocumentSegment.TextFlow>()
+        }
+        val matched = allFlows.firstOrNull { it.key == curFlowKey }
+            ?: segments.filterIsInstance<DocumentSegment.TextFlow>().firstOrNull { it.key == curFlowKey }
+            ?: allFlows.firstOrNull()
+        if (matched == null) return null to TextRange.Zero
+        val maxLen = matched.combinedText.length
+        val safeSel = TextRange(
+            curSelection.start.coerceIn(0, maxLen),
+            curSelection.end.coerceIn(0, maxLen),
+        )
+        return matched.key to safeSel
+    }
+
     private fun scheduleDerivedRecompute(
         doc: DocxDocumentModel,
         forceSync: Boolean = false,
+        delayMs: Long = 160L,
+        bumpSelectionSync: Boolean = false,
     ) {
         val st = _editorState.value
         val q = st.findQuery
         val mc = st.findMatchCase
+        val myGen = ++recomputeGeneration
+        recomputeJob?.cancel()
 
-        if (forceSync || doc.blocks.size <= 45) {
-            val d = computeDerivedState(doc, q, mc)
+        if (forceSync) {
+            val d = computeDerivedStateSafe(doc, q, mc)
             _editorState.update { cur ->
                 if (cur.document !== doc) cur
-                else cur.copy(
-                    segments = d.segments,
-                    pages = d.pages,
-                    outlineEntries = d.outline,
-                    wordCount = d.wordCount,
-                    characterCount = d.charCount,
-                    paragraphCount = d.paraCount,
-                    usedFonts = d.usedFonts,
-                    findMatches = d.findMatches,
-                    activeFindMatchIndex = cur.activeFindMatchIndex.coerceIn(0, (d.findMatches.size - 1).coerceAtLeast(0)),
-                )
+                else {
+                    val (safeKey, safeSel) = resolveSafeActiveFlowAndSelection(
+                        curFlowKey = cur.activeFlowKey,
+                        curSelection = cur.activeSelection,
+                        pageViewMode = cur.pageViewMode,
+                        segments = d.segments,
+                        pages = d.pages,
+                    )
+                    cur.copy(
+                        segments = d.segments,
+                        pages = d.pages,
+                        outlineEntries = d.outline,
+                        wordCount = d.wordCount,
+                        characterCount = d.charCount,
+                        paragraphCount = d.paraCount,
+                        usedFonts = d.usedFonts,
+                        findMatches = d.findMatches,
+                        activeFindMatchIndex = cur.activeFindMatchIndex.coerceIn(0, (d.findMatches.size - 1).coerceAtLeast(0)),
+                        activeFlowKey = safeKey,
+                        activeSelection = safeSel,
+                        selectionSyncToken = if (bumpSelectionSync) cur.selectionSyncToken + 1 else cur.selectionSyncToken,
+                    )
+                }
             }
             return
         }
 
-        // Large document: offload pagination/outline/wordcount/search to Default dispatcher!
-        recomputeJob?.cancel()
+        // Defer full pagination/outline/wordcount/search to Default dispatcher so typing stays 60/120fps
         recomputeJob = viewModelScope.launch(Dispatchers.Default) {
-            delay(140)
-            val d = computeDerivedState(doc, q, mc)
+            delay(delayMs)
+            if (myGen != recomputeGeneration) return@launch
+            val d = computeDerivedStateSafe(doc, q, mc)
             _editorState.update { cur ->
-                if (cur.document !== doc) cur
-                else cur.copy(
-                    segments = d.segments,
-                    pages = d.pages,
-                    outlineEntries = d.outline,
-                    wordCount = d.wordCount,
-                    characterCount = d.charCount,
-                    paragraphCount = d.paraCount,
-                    usedFonts = d.usedFonts,
-                    findMatches = d.findMatches,
-                    activeFindMatchIndex = cur.activeFindMatchIndex.coerceIn(0, (d.findMatches.size - 1).coerceAtLeast(0)),
-                )
+                if (myGen != recomputeGeneration || cur.document !== doc) cur
+                else {
+                    val (safeKey, safeSel) = resolveSafeActiveFlowAndSelection(
+                        curFlowKey = cur.activeFlowKey,
+                        curSelection = cur.activeSelection,
+                        pageViewMode = cur.pageViewMode,
+                        segments = d.segments,
+                        pages = d.pages,
+                    )
+                    cur.copy(
+                        segments = d.segments,
+                        pages = d.pages,
+                        outlineEntries = d.outline,
+                        wordCount = d.wordCount,
+                        characterCount = d.charCount,
+                        paragraphCount = d.paraCount,
+                        usedFonts = d.usedFonts,
+                        findMatches = d.findMatches,
+                        activeFindMatchIndex = cur.activeFindMatchIndex.coerceIn(0, (d.findMatches.size - 1).coerceAtLeast(0)),
+                        activeFlowKey = safeKey,
+                        activeSelection = safeSel,
+                    )
+                }
             }
         }
     }
@@ -439,25 +512,63 @@ class WarraqViewModel(application: Application) : AndroidViewModel(application) 
     private fun mutateDocument(
         recordUndo: Boolean = true,
         forceSyncDerived: Boolean = false,
+        bumpSelectionSync: Boolean = false,
         transform: (DocxDocumentModel) -> DocxDocumentModel,
     ) {
         val current = _editorState.value.document ?: return
-        val updated = transform(current)
+        val updated = runCatching { transform(current) }.getOrNull() ?: return
         if (updated === current) return
         if (recordUndo) {
             lastTypingUndoTime = 0L
             pushUndo(current)
         }
-        _editorState.update {
-            it.copy(
-                document = updated,
-                canUndo = undoStack.isNotEmpty(),
-                canRedo = redoStack.isNotEmpty(),
-                hasUnsavedChanges = true,
-                pdfPreviewBytes = null,
-            )
+        val myGen = ++recomputeGeneration
+        recomputeJob?.cancel()
+        if (forceSyncDerived) {
+            val st = _editorState.value
+            val d = computeDerivedStateSafe(updated, st.findQuery, st.findMatchCase)
+            _editorState.update { cur ->
+                val (safeKey, safeSel) = resolveSafeActiveFlowAndSelection(
+                    curFlowKey = cur.activeFlowKey,
+                    curSelection = cur.activeSelection,
+                    pageViewMode = cur.pageViewMode,
+                    segments = d.segments,
+                    pages = d.pages,
+                )
+                cur.copy(
+                    document = updated,
+                    segments = d.segments,
+                    pages = d.pages,
+                    outlineEntries = d.outline,
+                    wordCount = d.wordCount,
+                    characterCount = d.charCount,
+                    paragraphCount = d.paraCount,
+                    usedFonts = d.usedFonts,
+                    findMatches = d.findMatches,
+                    activeFindMatchIndex = cur.activeFindMatchIndex.coerceIn(0, (d.findMatches.size - 1).coerceAtLeast(0)),
+                    activeFlowKey = safeKey,
+                    activeSelection = safeSel,
+                    selectionSyncToken = if (bumpSelectionSync) cur.selectionSyncToken + 1 else cur.selectionSyncToken,
+                    canUndo = undoStack.isNotEmpty(),
+                    canRedo = redoStack.isNotEmpty(),
+                    hasUnsavedChanges = true,
+                    pdfPreviewBytes = null,
+                )
+            }
+        } else {
+            _editorState.update {
+                it.copy(
+                    document = updated,
+                    canUndo = undoStack.isNotEmpty(),
+                    canRedo = redoStack.isNotEmpty(),
+                    hasUnsavedChanges = true,
+                    pdfPreviewBytes = null,
+                )
+            }
+            if (myGen == recomputeGeneration) {
+                scheduleDerivedRecompute(updated, forceSync = false, bumpSelectionSync = bumpSelectionSync)
+            }
         }
-        scheduleDerivedRecompute(updated, forceSync = forceSyncDerived)
         scheduleAutoSave()
     }
 
@@ -466,16 +577,38 @@ class WarraqViewModel(application: Application) : AndroidViewModel(application) 
         val current = _editorState.value.document
         if (current != null) redoStack.addLast(current)
         lastTypingUndoTime = 0L
-        _editorState.update {
-            it.copy(
+        recomputeGeneration++
+        recomputeJob?.cancel()
+        val st = _editorState.value
+        val d = computeDerivedStateSafe(prev, st.findQuery, st.findMatchCase)
+        _editorState.update { cur ->
+            val (safeKey, safeSel) = resolveSafeActiveFlowAndSelection(
+                curFlowKey = cur.activeFlowKey,
+                curSelection = cur.activeSelection,
+                pageViewMode = cur.pageViewMode,
+                segments = d.segments,
+                pages = d.pages,
+            )
+            cur.copy(
                 document = prev,
+                segments = d.segments,
+                pages = d.pages,
+                outlineEntries = d.outline,
+                wordCount = d.wordCount,
+                characterCount = d.charCount,
+                paragraphCount = d.paraCount,
+                usedFonts = d.usedFonts,
+                findMatches = d.findMatches,
+                activeFindMatchIndex = cur.activeFindMatchIndex.coerceIn(0, (d.findMatches.size - 1).coerceAtLeast(0)),
+                activeFlowKey = safeKey,
+                activeSelection = safeSel,
+                selectionSyncToken = cur.selectionSyncToken + 1,
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty(),
                 hasUnsavedChanges = true,
                 pdfPreviewBytes = null,
             )
         }
-        scheduleDerivedRecompute(prev, forceSync = prev.blocks.size <= 60)
         scheduleAutoSave()
     }
 
@@ -484,16 +617,38 @@ class WarraqViewModel(application: Application) : AndroidViewModel(application) 
         val current = _editorState.value.document
         if (current != null) undoStack.addLast(current)
         lastTypingUndoTime = 0L
-        _editorState.update {
-            it.copy(
+        recomputeGeneration++
+        recomputeJob?.cancel()
+        val st = _editorState.value
+        val d = computeDerivedStateSafe(next, st.findQuery, st.findMatchCase)
+        _editorState.update { cur ->
+            val (safeKey, safeSel) = resolveSafeActiveFlowAndSelection(
+                curFlowKey = cur.activeFlowKey,
+                curSelection = cur.activeSelection,
+                pageViewMode = cur.pageViewMode,
+                segments = d.segments,
+                pages = d.pages,
+            )
+            cur.copy(
                 document = next,
+                segments = d.segments,
+                pages = d.pages,
+                outlineEntries = d.outline,
+                wordCount = d.wordCount,
+                characterCount = d.charCount,
+                paragraphCount = d.paraCount,
+                usedFonts = d.usedFonts,
+                findMatches = d.findMatches,
+                activeFindMatchIndex = cur.activeFindMatchIndex.coerceIn(0, (d.findMatches.size - 1).coerceAtLeast(0)),
+                activeFlowKey = safeKey,
+                activeSelection = safeSel,
+                selectionSyncToken = cur.selectionSyncToken + 1,
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty(),
                 hasUnsavedChanges = true,
                 pdfPreviewBytes = null,
             )
         }
-        scheduleDerivedRecompute(next, forceSync = next.blocks.size <= 60)
         scheduleAutoSave()
     }
 
@@ -809,6 +964,7 @@ class WarraqViewModel(application: Application) : AndroidViewModel(application) 
             it.copy(
                 activeFlowKey = entry.segmentKey,
                 activeSelection = TextRange(entry.charOffsetInSegment),
+                selectionSyncToken = it.selectionSyncToken + 1,
                 activeCell = null,
                 pendingScrollItemIndex = scrollIdx,
             )
@@ -817,11 +973,19 @@ class WarraqViewModel(application: Application) : AndroidViewModel(application) 
 
     // ---- Continuous Unified Flow Editing (Coalesced Undo for Zero Lag!) ----
 
-    fun updateFlowText(flowKey: String, newText: String, newSelection: TextRange) {
+    fun updateFlowText(
+        flowKey: String,
+        newText: String,
+        newSelection: TextRange,
+        bumpSelectionSync: Boolean = false,
+    ) {
         val st = _editorState.value
         val doc = st.document ?: return
         val flow = findFlowByKey(st, flowKey) ?: return
-        val updatedDoc = UnifiedDocumentEngine.applyFlowEdit(doc, flow, newText)
+        val (updatedDoc, patchedFlow) = runCatching {
+            UnifiedDocumentEngine.applyFlowEditReturningFlow(doc, flow, newText)
+        }.getOrElse { return }
+
         if (updatedDoc !== doc) {
             val now = System.currentTimeMillis()
             val hasNewlineChange = newText.count { it == '\n' } != flow.combinedText.count { it == '\n' }
@@ -830,24 +994,90 @@ class WarraqViewModel(application: Application) : AndroidViewModel(application) 
                 lastTypingUndoTime = now
             }
         }
-        // Preserve active flow key when structure is unchanged so BasicTextField never drops focus or mismatches state
-        val keepSameKey = flowKey
-        _editorState.update {
-            it.copy(
-                document = updatedDoc,
-                activeFlowKey = keepSameKey,
-                activeSelection = TextRange(
-                    newSelection.start.coerceIn(0, newText.length),
-                    newSelection.end.coerceIn(0, newText.length),
-                ),
-                canUndo = undoStack.isNotEmpty(),
-                canRedo = redoStack.isNotEmpty(),
-                hasUnsavedChanges = updatedDoc !== doc || it.hasUnsavedChanges,
-                pdfPreviewBytes = null,
-            )
+
+        val deltaBlocks = updatedDoc.blocks.size - doc.blocks.size
+        val editEndIdx = flow.blockIndices.lastOrNull() ?: Int.MAX_VALUE
+        val safeSelection = TextRange(
+            newSelection.start.coerceIn(0, newText.length),
+            newSelection.end.coerceIn(0, newText.length),
+        )
+
+        if (patchedFlow != null) {
+            // Patch segments & pages in-place atomically so subsequent keystrokes NEVER read stale flow/blockIndices!
+            val newSegments = st.segments.map { seg ->
+                patchOrShiftSegment(seg, patchedFlow, editEndIdx, deltaBlocks)
+            }
+            val newPages = st.pages.map { page ->
+                val pSegs = page.segments.map { seg ->
+                    patchOrShiftSegment(seg, patchedFlow, editEndIdx, deltaBlocks)
+                }
+                val newFirst = if (page.blockRange.first > editEndIdx) page.blockRange.first + deltaBlocks else page.blockRange.first
+                val newLast = if (page.blockRange.last >= editEndIdx) (page.blockRange.last + deltaBlocks).coerceAtLeast(newFirst) else page.blockRange.last
+                page.copy(
+                    blockRange = newFirst.coerceAtLeast(0)..newLast.coerceAtLeast(0),
+                    segments = pSegs,
+                )
+            }
+            _editorState.update {
+                it.copy(
+                    document = updatedDoc,
+                    segments = newSegments,
+                    pages = newPages,
+                    activeFlowKey = patchedFlow.key,
+                    activeSelection = safeSelection,
+                    selectionSyncToken = if (bumpSelectionSync) it.selectionSyncToken + 1 else it.selectionSyncToken,
+                    canUndo = undoStack.isNotEmpty(),
+                    canRedo = redoStack.isNotEmpty(),
+                    hasUnsavedChanges = updatedDoc !== doc || it.hasUnsavedChanges,
+                    pdfPreviewBytes = null,
+                )
+            }
+            // Background pagination/stats refresh after typing pauses (never fights active IME!)
+            scheduleDerivedRecompute(updatedDoc, forceSync = false, delayMs = 280L)
+        } else {
+            _editorState.update {
+                it.copy(
+                    document = updatedDoc,
+                    activeFlowKey = flowKey,
+                    activeSelection = safeSelection,
+                    selectionSyncToken = if (bumpSelectionSync) it.selectionSyncToken + 1 else it.selectionSyncToken,
+                    canUndo = undoStack.isNotEmpty(),
+                    canRedo = redoStack.isNotEmpty(),
+                    hasUnsavedChanges = updatedDoc !== doc || it.hasUnsavedChanges,
+                    pdfPreviewBytes = null,
+                )
+            }
+            scheduleDerivedRecompute(updatedDoc, forceSync = true, bumpSelectionSync = bumpSelectionSync)
         }
-        scheduleDerivedRecompute(updatedDoc, forceSync = false)
         scheduleAutoSave()
+    }
+
+    private fun patchOrShiftSegment(
+        seg: DocumentSegment,
+        patchedFlow: DocumentSegment.TextFlow,
+        editEndIdx: Int,
+        deltaBlocks: Int,
+    ): DocumentSegment {
+        if (seg is DocumentSegment.TextFlow && seg.key == patchedFlow.key) {
+            return patchedFlow
+        }
+        if (deltaBlocks == 0) return seg
+        return when (seg) {
+            is DocumentSegment.TextFlow -> {
+                if ((seg.blockIndices.firstOrNull() ?: -1) > editEndIdx) {
+                    seg.copy(blockIndices = seg.blockIndices.map { (it + deltaBlocks).coerceAtLeast(0) })
+                } else seg
+            }
+            is DocumentSegment.InlineImage -> {
+                if (seg.blockIndex > editEndIdx) seg.copy(blockIndex = (seg.blockIndex + deltaBlocks).coerceAtLeast(0)) else seg
+            }
+            is DocumentSegment.TableBlock -> {
+                if (seg.blockIndex > editEndIdx) seg.copy(blockIndex = (seg.blockIndex + deltaBlocks).coerceAtLeast(0)) else seg
+            }
+            is DocumentSegment.PageBreakBlock -> {
+                if (seg.blockIndex > editEndIdx) seg.copy(blockIndex = (seg.blockIndex + deltaBlocks).coerceAtLeast(0)) else seg
+            }
+        }
     }
 
     private fun findFlowByKey(st: EditorUiState, key: String?): DocumentSegment.TextFlow? {
@@ -1261,27 +1491,32 @@ class WarraqViewModel(application: Application) : AndroidViewModel(application) 
         val minPos = st.activeSelection.min.coerceIn(0, flow.combinedText.length)
         val newText = flow.combinedText.replaceRange(minPos, pos, snippet)
         val newCursor = minPos + snippet.length
-        updateFlowText(flow.key, newText, TextRange(newCursor))
+        updateFlowText(flow.key, newText, TextRange(newCursor), bumpSelectionSync = true)
         setEditMode(true)
     }
 
     private fun insertBlockAfterCursor(newBlock: DocBlock) {
         val st = _editorState.value
-        mutateDocument(forceSyncDerived = true) { doc ->
+        mutateDocument(forceSyncDerived = true, bumpSelectionSync = true) { doc ->
             val list = doc.blocks.toMutableList()
             val flow = resolveActiveFlow(st)
-            val insertAt = if (flow != null) {
+            val rawInsertAt = if (flow != null && list.isNotEmpty()) {
                 val pIdx = flow.paragraphIndexAt(st.activeSelection.end)
-                (flow.blockIndices.getOrNull(pIdx) ?: list.lastIndex) + 1
+                val targetBlockId = flow.paragraphs.getOrNull(pIdx)?.id
+                val byId = if (targetBlockId != null) list.indexOfFirst { it.id == targetBlockId } else -1
+                if (byId >= 0) byId + 1
+                else (flow.blockIndices.getOrNull(pIdx) ?: list.lastIndex) + 1
             } else {
                 list.size
             }
-            list.add(insertAt.coerceIn(0, list.size), newBlock)
+            val safeInsertAt = rawInsertAt.coerceIn(0, list.size)
+            list.add(safeInsertAt, newBlock)
             if (newBlock is DocBlock.Table || newBlock is DocBlock.PageBreak) {
-                if (insertAt + 1 >= list.size || list[insertAt + 1] !is DocBlock.Paragraph) {
+                val afterIdx = safeInsertAt + 1
+                if (afterIdx >= list.size || list[afterIdx] !is DocBlock.Paragraph) {
                     val font = doc.lastKnownDefaultFont
                     list.add(
-                        insertAt + 1,
+                        afterIdx.coerceIn(0, list.size),
                         DocBlock.Paragraph(runs = listOf(TextRun(text = "", fontFamily = font))),
                     )
                 }
@@ -1385,7 +1620,7 @@ class WarraqViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun deleteBlockByIndex(blockIndex: Int) {
-        mutateDocument(forceSyncDerived = true) { doc ->
+        mutateDocument(forceSyncDerived = true, bumpSelectionSync = true) { doc ->
             val list = doc.blocks.toMutableList()
             if (blockIndex in list.indices) list.removeAt(blockIndex)
             doc.copy(
