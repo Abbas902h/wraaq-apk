@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
@@ -8,13 +10,16 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -22,15 +27,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.Comment
 import androidx.compose.material.icons.automirrored.outlined.FormatAlignLeft
 import androidx.compose.material.icons.automirrored.outlined.FormatAlignRight
 import androidx.compose.material.icons.automirrored.outlined.FormatIndentDecrease
@@ -41,9 +48,10 @@ import androidx.compose.material.icons.automirrored.outlined.FormatTextdirection
 import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.AddBox
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.CheckBox
+import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
@@ -59,8 +67,12 @@ import androidx.compose.material.icons.outlined.FormatClear
 import androidx.compose.material.icons.outlined.FormatColorText
 import androidx.compose.material.icons.outlined.FormatItalic
 import androidx.compose.material.icons.outlined.FormatListNumbered
+import androidx.compose.material.icons.outlined.FormatPaint
 import androidx.compose.material.icons.outlined.FormatStrikethrough
 import androidx.compose.material.icons.outlined.FormatUnderlined
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.Search
@@ -68,8 +80,13 @@ import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material.icons.outlined.Toc
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.ViewAgenda
 import androidx.compose.material.icons.outlined.ViewStream
+import androidx.compose.material.icons.outlined.ZoomIn
+import androidx.compose.material.icons.outlined.ZoomOut
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -86,6 +103,7 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -102,6 +120,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
@@ -130,9 +149,12 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.core.docx.DocBlock
 import com.example.core.docx.DocumentSegment
+import com.example.core.docx.DocxDocumentModel
 import com.example.core.docx.ListType
+import com.example.core.docx.PaginatedPage
 import com.example.core.docx.ParagraphAlignment
 import com.example.core.docx.ParagraphStyle
 import com.example.core.docx.TextRun
@@ -162,19 +184,21 @@ fun EditorScreen(
 ) {
     BackHandler { onBack() }
 
+    val context = LocalContext.current
     val doc = uiState.document ?: return
-    val segments = uiState.segments
     val activeParagraph = remember(
         uiState.document,
         uiState.activeFlowKey,
         uiState.activeSelection,
         uiState.activeCell,
-    ) {
-        viewModel.getSelectedParagraph()
-    }
+    ) { viewModel.getSelectedParagraph() }
     val activeFontName = activeParagraph?.dominantFont ?: doc.lastKnownDefaultFont
     val activeSizePt = activeParagraph?.dominantSizePt ?: 14f
     val activeRun = activeParagraph?.runs?.firstOrNull { it.embeddedImagePath == null && !it.isPageBreak }
+    val openCommentsCount = remember(doc.comments) { doc.comments.count { !it.isResolved } }
+    val paperTintColor = remember(doc.pageSetup.pageColorHex) {
+        parseHexColorSafe(doc.pageSetup.pageColorHex, Color.White)
+    }
 
     var showFormatSheet by remember { mutableStateOf(false) }
     var showFontSheet by remember { mutableStateOf(false) }
@@ -185,11 +209,32 @@ fun EditorScreen(
     var showOutlineSheet by remember { mutableStateOf(false) }
     var showWordCountDialog by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
+    var showLinkDialog by remember { mutableStateOf(false) }
+    var showTableSizeDialog by remember { mutableStateOf(false) }
+    var showHeaderFooterDialog by remember { mutableStateOf(false) }
+    var showCommentsSheet by remember { mutableStateOf(false) }
+    var showSymbolsSheet by remember { mutableStateOf(false) }
+    var showJumpPageDialog by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
     var selectedImageBlockIndex by remember { mutableStateOf<Int?>(null) }
     var selectedBreakBlockIndex by remember { mutableStateOf<Int?>(null) }
 
-    val scrollState = rememberScrollState()
+    val listState = rememberLazyListState()
+    val currentVisiblePage by remember {
+        derivedStateOf { (listState.firstVisibleItemIndex + 1).coerceIn(1, uiState.totalPages) }
+    }
+
+    // Handle programmatic scroll requests (Find Next/Prev, Outline Jump, Jump to Page)
+    LaunchedEffect(uiState.pendingScrollItemIndex) {
+        val target = uiState.pendingScrollItemIndex ?: return@LaunchedEffect
+        runCatching {
+            val maxIdx = if (uiState.pageViewMode) (uiState.pages.size - 1) else (uiState.segments.size - 1)
+            if (maxIdx >= 0) {
+                listState.animateScrollToItem(target.coerceIn(0, maxIdx))
+            }
+        }
+        viewModel.consumeScrollRequest()
+    }
 
     Column(
         modifier = Modifier
@@ -199,7 +244,7 @@ fun EditorScreen(
             .imePadding()
             .navigationBarsPadding(),
     ) {
-        // ---- Google Docs–Style Top App Bar (adapts between Read & Edit modes) ----
+        // ---- Google Docs–Style Top App Bar ----
         Surface(
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 2.dp,
@@ -214,7 +259,6 @@ fun EditorScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (uiState.isEditMode) {
-                    // Done Checkmark exits Edit mode & saves document
                     IconButton(
                         onClick = {
                             viewModel.saveCurrentDocument(embedFonts = true)
@@ -235,20 +279,16 @@ fun EditorScreen(
                         onClick = viewModel::undo,
                         enabled = uiState.canUndo,
                         modifier = Modifier.testTag("editor_undo_button"),
-                    ) {
-                        Icon(Icons.AutoMirrored.Outlined.Undo, contentDescription = "تراجع")
-                    }
+                    ) { Icon(Icons.AutoMirrored.Outlined.Undo, contentDescription = "تراجع") }
+
                     IconButton(
                         onClick = viewModel::redo,
                         enabled = uiState.canRedo,
                         modifier = Modifier.testTag("editor_redo_button"),
-                    ) {
-                        Icon(Icons.AutoMirrored.Outlined.Redo, contentDescription = "إعادة")
-                    }
+                    ) { Icon(Icons.AutoMirrored.Outlined.Redo, contentDescription = "إعادة") }
 
                     Spacer(Modifier.weight(1f))
 
-                    // Google Docs iconic "A" Format button
                     IconButton(
                         onClick = { showFormatSheet = true },
                         modifier = Modifier.testTag("editor_format_sheet_button"),
@@ -272,33 +312,30 @@ fun EditorScreen(
                         }
                     }
 
-                    // Google Docs "+" Insert button
                     IconButton(
                         onClick = { showInsertSheet = true },
                         modifier = Modifier.testTag("editor_insert_button"),
-                    ) {
-                        Icon(Icons.Outlined.Add, contentDescription = "إدراج")
-                    }
+                    ) { Icon(Icons.Outlined.Add, contentDescription = "إدراج") }
 
-                    // Quick Export button
                     IconButton(
-                        onClick = { showExportSheet = true },
-                        modifier = Modifier.testTag("editor_export_button"),
+                        onClick = { showCommentsSheet = true },
+                        modifier = Modifier.testTag("editor_comments_button"),
                     ) {
-                        Icon(
-                            Icons.Outlined.FileDownload,
-                            contentDescription = "معاينة وتصدير",
-                            tint = MaterialTheme.colorScheme.primary,
-                        )
+                        BadgedBox(
+                            badge = {
+                                if (openCommentsCount > 0) {
+                                    Badge { Text("$openCommentsCount") }
+                                }
+                            }
+                        ) {
+                            Icon(Icons.AutoMirrored.Outlined.Comment, contentDescription = "التعليقات")
+                        }
                     }
                 } else {
-                    // Read Mode top bar
                     IconButton(
                         onClick = onBack,
                         modifier = Modifier.testTag("editor_back_button"),
-                    ) {
-                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "رجوع")
-                    }
+                    ) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "رجوع") }
 
                     Column(
                         modifier = Modifier
@@ -317,8 +354,8 @@ fun EditorScreen(
                         )
                         Text(
                             text = if (uiState.isSaving) "جاري الحفظ…"
-                            else if (uiState.hasUnsavedChanges) "تعديلات غير محفوظة · ${doc.wordCount} كلمة"
-                            else "${doc.wordCount} كلمة · ${doc.pageSetup.presetLabel}",
+                            else if (uiState.hasUnsavedChanges) "غير محفوظ · ${uiState.wordCount} كلمة"
+                            else "ص ${currentVisiblePage}/${uiState.totalPages} · ${uiState.wordCount} كلمة",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -329,8 +366,21 @@ fun EditorScreen(
                     IconButton(
                         onClick = viewModel::toggleFindReplace,
                         modifier = Modifier.testTag("editor_find_button"),
+                    ) { Icon(Icons.Outlined.Search, contentDescription = "بحث") }
+
+                    IconButton(
+                        onClick = { showCommentsSheet = true },
+                        modifier = Modifier.testTag("editor_comments_button"),
                     ) {
-                        Icon(Icons.Outlined.Search, contentDescription = "بحث")
+                        BadgedBox(
+                            badge = {
+                                if (openCommentsCount > 0) {
+                                    Badge { Text("$openCommentsCount") }
+                                }
+                            }
+                        ) {
+                            Icon(Icons.AutoMirrored.Outlined.Comment, contentDescription = "التعليقات")
+                        }
                     }
 
                     Surface(
@@ -343,7 +393,7 @@ fun EditorScreen(
                             .testTag("editor_export_button"),
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
@@ -353,11 +403,7 @@ fun EditorScreen(
                                 tint = MaterialTheme.colorScheme.onPrimary,
                                 modifier = Modifier.size(18.dp),
                             )
-                            Text(
-                                "تصدير",
-                                color = MaterialTheme.colorScheme.onPrimary,
-                                style = MaterialTheme.typography.labelLarge,
-                            )
+                            Text("تصدير", color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.labelLarge)
                         }
                     }
                 }
@@ -366,108 +412,91 @@ fun EditorScreen(
                     IconButton(
                         onClick = { showMoreMenu = true },
                         modifier = Modifier.testTag("editor_more_button"),
-                    ) {
-                        Icon(Icons.Outlined.MoreVert, contentDescription = "المزيد")
-                    }
-                    DropdownMenu(
-                        expanded = showMoreMenu,
-                        onDismissRequest = { showMoreMenu = false },
-                    ) {
+                    ) { Icon(Icons.Outlined.MoreVert, contentDescription = "المزيد") }
+                    DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
                         DropdownMenuItem(
-                            text = { Text("مخطط المستند") },
-                            leadingIcon = { Icon(Icons.Outlined.Toc, contentDescription = null) },
-                            onClick = {
-                                showMoreMenu = false
-                                showOutlineSheet = true
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("عدد الكلمات والإحصاءات") },
-                            leadingIcon = { Icon(Icons.Outlined.TextFields, contentDescription = null) },
-                            onClick = {
-                                showMoreMenu = false
-                                showWordCountDialog = true
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("بحث واستبدال") },
-                            leadingIcon = { Icon(Icons.Outlined.FindReplace, contentDescription = null) },
-                            onClick = {
-                                showMoreMenu = false
-                                viewModel.toggleFindReplace()
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = {
-                                Text(if (uiState.pageViewMode) "عرض الهاتف المرن" else "تخطيط الطباعة (ورقة)")
-                            },
+                            text = { Text(if (uiState.pageViewMode) "إيقاف تخطيط الطباعة" else "تفعيل تخطيط الطباعة (صفحات)") },
                             leadingIcon = {
                                 Icon(
                                     if (uiState.pageViewMode) Icons.Outlined.ViewStream else Icons.Outlined.Description,
                                     contentDescription = null,
                                 )
                             },
-                            onClick = {
-                                showMoreMenu = false
-                                viewModel.togglePageViewMode()
-                            },
+                            onClick = { showMoreMenu = false; viewModel.togglePageViewMode() },
                         )
                         DropdownMenuItem(
-                            text = { Text("إعداد الصفحة والهوامش") },
+                            text = { Text("الانتقال إلى صفحة… (${uiState.totalPages})") },
+                            leadingIcon = { Icon(Icons.Outlined.Description, contentDescription = null) },
+                            onClick = { showMoreMenu = false; showJumpPageDialog = true },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("مخطط المستند") },
+                            leadingIcon = { Icon(Icons.Outlined.Toc, contentDescription = null) },
+                            onClick = { showMoreMenu = false; showOutlineSheet = true },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("بحث واستبدال") },
+                            leadingIcon = { Icon(Icons.Outlined.FindReplace, contentDescription = null) },
+                            onClick = { showMoreMenu = false; viewModel.toggleFindReplace() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("عدد الكلمات والإحصاءات") },
+                            leadingIcon = { Icon(Icons.Outlined.TextFields, contentDescription = null) },
+                            onClick = { showMoreMenu = false; showWordCountDialog = true },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("رأس وتذييل الصفحة") },
+                            leadingIcon = { Icon(Icons.Outlined.ViewAgenda, contentDescription = null) },
+                            onClick = { showMoreMenu = false; showHeaderFooterDialog = true },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("إعداد الصفحة ولون الورقة") },
                             leadingIcon = { Icon(Icons.Outlined.Tune, contentDescription = null) },
-                            onClick = {
-                                showMoreMenu = false
-                                showPageSetupSheet = true
-                            },
+                            onClick = { showMoreMenu = false; showPageSetupSheet = true },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("التكبير (${(uiState.zoomScale * 100).roundToInt()}%) +") },
+                            leadingIcon = { Icon(Icons.Outlined.ZoomIn, contentDescription = null) },
+                            onClick = { viewModel.setZoomScale(uiState.zoomScale + 0.15f) },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("التصغير (${(uiState.zoomScale * 100).roundToInt()}%) −") },
+                            leadingIcon = { Icon(Icons.Outlined.ZoomOut, contentDescription = null) },
+                            onClick = { viewModel.setZoomScale(uiState.zoomScale - 0.15f) },
                         )
                         HorizontalDivider()
                         DropdownMenuItem(
                             text = { Text("تطبيق «$activeFontName» على المستند كله") },
                             leadingIcon = { Icon(Icons.Outlined.AutoAwesome, contentDescription = null) },
-                            onClick = {
-                                showMoreMenu = false
-                                viewModel.applyFontToEntireDocument(activeFontName)
-                            },
+                            onClick = { showMoreMenu = false; viewModel.applyFontToEntireDocument(activeFontName) },
                         )
                         DropdownMenuItem(
                             text = { Text("استوديو الخطوط") },
                             leadingIcon = { Icon(Icons.Outlined.FontDownload, contentDescription = null) },
-                            onClick = {
-                                showMoreMenu = false
-                                onOpenFonts()
-                            },
+                            onClick = { showMoreMenu = false; onOpenFonts() },
                         )
                         HorizontalDivider()
                         DropdownMenuItem(
                             text = { Text("إعادة تسمية المستند") },
                             leadingIcon = { Icon(Icons.Outlined.DriveFileRenameOutline, contentDescription = null) },
-                            onClick = {
-                                showMoreMenu = false
-                                showRenameDialog = true
-                            },
+                            onClick = { showMoreMenu = false; showRenameDialog = true },
                         )
                         DropdownMenuItem(
                             text = { Text("حفظ الآن") },
                             leadingIcon = { Icon(Icons.Outlined.Save, contentDescription = null) },
-                            onClick = {
-                                showMoreMenu = false
-                                viewModel.saveCurrentDocument(embedFonts = true)
-                            },
+                            onClick = { showMoreMenu = false; viewModel.saveCurrentDocument(embedFonts = true) },
                         )
                         DropdownMenuItem(
                             text = { Text("معاينة وتصدير PDF / DOCX") },
                             leadingIcon = { Icon(Icons.Outlined.FileDownload, contentDescription = null) },
-                            onClick = {
-                                showMoreMenu = false
-                                showExportSheet = true
-                            },
+                            onClick = { showMoreMenu = false; showExportSheet = true },
                         )
                     }
                 }
             }
         }
 
-        // ---- Inline Find & Replace Strip with live match count ----
+        // ---- Find & Replace Bar with Prev/Next navigation, Match Case & Live Counter ----
         AnimatedVisibility(visible = uiState.showFindReplace) {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainer,
@@ -477,24 +506,26 @@ fun EditorScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         OutlinedTextField(
                             value = uiState.findQuery,
                             onValueChange = viewModel::setFindQuery,
-                            placeholder = { Text("بحث في المستند…") },
+                            placeholder = { Text("بحث…") },
                             singleLine = true,
                             modifier = Modifier.weight(1f),
                             suffix = {
                                 if (uiState.findQuery.isNotEmpty()) {
                                     Text(
-                                        text = "${uiState.findMatchCount}",
+                                        text = if (uiState.findMatchCount > 0) {
+                                            "${uiState.activeFindMatchIndex + 1}/${uiState.findMatchCount}"
+                                        } else "0/0",
                                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                                         color = if (uiState.findMatchCount > 0) MaterialTheme.colorScheme.primary
                                         else MaterialTheme.colorScheme.error,
@@ -502,6 +533,28 @@ fun EditorScreen(
                                 }
                             },
                         )
+                        IconButton(onClick = viewModel::prevFindMatch, enabled = uiState.findMatchCount > 0) {
+                            Icon(Icons.Outlined.KeyboardArrowUp, contentDescription = "النتيجة السابقة")
+                        }
+                        IconButton(onClick = viewModel::nextFindMatch, enabled = uiState.findMatchCount > 0) {
+                            Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = "النتيجة التالية")
+                        }
+                        IconButton(
+                            onClick = { viewModel.setFindMatchCase(!uiState.findMatchCase) },
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(
+                                    if (uiState.findMatchCase) MaterialTheme.colorScheme.primaryContainer
+                                    else Color.Transparent
+                                ),
+                        ) {
+                            Text(
+                                "Aa",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = if (uiState.findMatchCase) MaterialTheme.colorScheme.onPrimaryContainer
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                         IconButton(onClick = viewModel::toggleFindReplace) {
                             Icon(Icons.Outlined.Close, contentDescription = "إغلاق البحث")
                         }
@@ -509,7 +562,7 @@ fun EditorScreen(
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         OutlinedTextField(
                             value = uiState.replaceQuery,
@@ -518,220 +571,216 @@ fun EditorScreen(
                             singleLine = true,
                             modifier = Modifier.weight(1f),
                         )
+                        TextButton(
+                            onClick = viewModel::replaceCurrentMatch,
+                            enabled = uiState.findMatchCount > 0,
+                        ) { Text("استبدال") }
                         Button(
                             onClick = viewModel::replaceAllMatches,
-                            enabled = uiState.findQuery.isNotEmpty() && uiState.findMatchCount > 0,
+                            enabled = uiState.findMatchCount > 0,
                             modifier = Modifier.height(48.dp),
-                        ) { Text("استبدال الكل") }
+                        ) { Text("الكل") }
                     }
                 }
             }
         }
 
-        // ---- Seamless Google Docs Paper Canvas ----
-        Box(
+        // ---- Virtualized LazyColumn Document Canvas (TRUE Paginated Print Layout or Smooth Mobile Flow!) ----
+        BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .background(
-                    if (uiState.pageViewMode) MaterialTheme.colorScheme.background
-                    else Color.White
-                ),
-            contentAlignment = Alignment.TopCenter,
+                .background(if (uiState.pageViewMode) MaterialTheme.colorScheme.background else paperTintColor),
         ) {
-            val horizontalOuterPad = if (uiState.pageViewMode) 12.dp else 0.dp
-            val paperInnerHPad = if (uiState.pageViewMode) {
-                (doc.pageSetup.marginLeftPt * 0.42f).coerceIn(18f, 34f).dp
-            } else {
-                18.dp
-            }
-            val paperInnerVPad = if (uiState.pageViewMode) 28.dp else 18.dp
+            val containerWidthDp = maxWidth
+            val ps = doc.pageSetup
+            val paperWidthPt = ps.effectiveWidthPt.coerceAtLeast(200f)
+            val paperHeightPt = ps.effectiveHeightPt.coerceAtLeast(280f)
+            val baseFitScale = ((containerWidthDp.value - 24f).coerceAtLeast(240f) / paperWidthPt)
+            val displayScale = (baseFitScale * uiState.zoomScale).coerceIn(0.45f, 1.55f)
+            val sheetWidthDp = (paperWidthPt * displayScale).coerceAtMost(containerWidthDp.value - 12f).dp
+            val sheetMinHeightDp = (paperHeightPt * displayScale).dp
+            val marginTopDp = (ps.marginTopPt * displayScale).coerceIn(18f, 64f).dp
+            val marginBottomDp = (ps.marginBottomPt * displayScale).coerceIn(22f, 64f).dp
+            val marginLeftDp = (ps.marginLeftPt * displayScale).coerceIn(16f, 52f).dp
+            val marginRightDp = (ps.marginRightPt * displayScale).coerceIn(16f, 52f).dp
 
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(scrollState)
-                    .padding(
-                        start = horizontalOuterPad,
-                        end = horizontalOuterPad,
-                        top = if (uiState.pageViewMode) 14.dp else 0.dp,
-                        bottom = if (uiState.isEditMode) 48.dp else 96.dp,
+            if (uiState.pageViewMode) {
+                // ---- TRUE GOOGLE DOCS PAGINATED PRINT LAYOUT (Real A4/Letter/A5 Pages!) ----
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        top = 14.dp,
+                        bottom = if (uiState.isEditMode) 56.dp else 96.dp,
+                        start = 6.dp,
+                        end = 6.dp,
                     ),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Surface(
-                    color = Color.White,
-                    shape = if (uiState.pageViewMode) RoundedCornerShape(6.dp) else RoundedCornerShape(0.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .widthIn(max = if (uiState.pageViewMode) 720.dp else 860.dp)
-                        .then(
-                            if (uiState.pageViewMode) {
-                                Modifier
-                                    .shadow(4.dp, RoundedCornerShape(6.dp))
-                                    .border(
-                                        0.75.dp,
-                                        Color(0xFFDFDAD0),
-                                        RoundedCornerShape(6.dp),
-                                    )
-                            } else Modifier
-                        ),
+                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Column(
+                    itemsIndexed(
+                        items = uiState.pages,
+                        key = { _, page -> "page_${page.pageNumber}" },
+                    ) { _, page ->
+                        PrintedPaperPageCard(
+                            page = page,
+                            doc = doc,
+                            paperTintColor = paperTintColor,
+                            sheetWidthDp = sheetWidthDp,
+                            sheetMinHeightDp = sheetMinHeightDp,
+                            marginTopDp = marginTopDp,
+                            marginBottomDp = marginBottomDp,
+                            marginStartDp = if (ps.rtlSection) marginRightDp else marginLeftDp,
+                            marginEndDp = if (ps.rtlSection) marginLeftDp else marginRightDp,
+                            zoomScale = uiState.zoomScale,
+                            isEditMode = uiState.isEditMode,
+                            activeFlowKey = uiState.activeFlowKey,
+                            activeSelection = uiState.activeSelection,
+                            activeCell = uiState.activeCell,
+                            selectedTableId = uiState.selectedTableId,
+                            selectedImageBlockIndex = selectedImageBlockIndex,
+                            selectedBreakBlockIndex = selectedBreakBlockIndex,
+                            findQuery = uiState.findQuery,
+                            findMatchCase = uiState.findMatchCase,
+                            fonts = fonts,
+                            fontManager = fontManager,
+                            onEditHeaderFooter = { showHeaderFooterDialog = true },
+                            onJumpPage = { showJumpPageDialog = true },
+                            onFocusFlow = { key, sel ->
+                                selectedImageBlockIndex = null
+                                selectedBreakBlockIndex = null
+                                viewModel.focusFlow(key, sel)
+                            },
+                            onFlowChange = viewModel::updateFlowText,
+                            onToggleChecklist = viewModel::toggleChecklistItem,
+                            onOpenLink = { url ->
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                }
+                            },
+                            onSelectImage = { idx ->
+                                selectedImageBlockIndex = if (selectedImageBlockIndex == idx) null else idx
+                            },
+                            onDeleteBlock = { idx ->
+                                viewModel.deleteBlockByIndex(idx)
+                                selectedImageBlockIndex = null
+                                selectedBreakBlockIndex = null
+                            },
+                            onSelectBreak = { idx ->
+                                selectedBreakBlockIndex = if (selectedBreakBlockIndex == idx) null else idx
+                            },
+                            onSelectTableCell = { tblId, r, c ->
+                                selectedImageBlockIndex = null
+                                selectedBreakBlockIndex = null
+                                viewModel.selectTableCell(tblId, r, c)
+                            },
+                            onCellTextChange = viewModel::updateTableCellText,
+                            onAddRow = viewModel::addTableRow,
+                            onDeleteRow = viewModel::deleteTableRow,
+                            onAddCol = viewModel::addTableColumn,
+                            onDeleteCol = viewModel::deleteTableColumn,
+                            onToggleHeaderRow = viewModel::toggleTableHeaderRow,
+                        )
+                    }
+                }
+
+                // Subtle Floating Page Pill (tap to jump to any page!)
+                if (uiState.totalPages > 1) {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                        shadowElevation = 4.dp,
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = paperInnerHPad, vertical = paperInnerVPad),
+                            .align(Alignment.BottomStart)
+                            .padding(start = 14.dp, bottom = if (uiState.isEditMode) 12.dp else 26.dp)
+                            .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(18.dp))
+                            .clip(RoundedCornerShape(18.dp))
+                            .clickable { showJumpPageDialog = true }
+                            .testTag("editor_page_pill"),
                     ) {
-                        // Continuous inline flow of text sections, images, tables, and page breaks
-                        segments.forEach { seg ->
-                            when (seg) {
-                                is DocumentSegment.TextFlow -> {
-                                    UnifiedTextFlowEditor(
-                                        flow = seg,
-                                        isEditMode = uiState.isEditMode,
-                                        isActiveFlow = uiState.activeFlowKey == seg.key,
-                                        externalSelection = if (uiState.activeFlowKey == seg.key) uiState.activeSelection else null,
-                                        findQuery = uiState.findQuery,
-                                        fonts = fonts,
-                                        fontManager = fontManager,
-                                        onFocus = { sel ->
-                                            selectedImageBlockIndex = null
-                                            selectedBreakBlockIndex = null
-                                            viewModel.focusFlow(seg.key, sel)
-                                        },
-                                        onTextAndSelectionChange = { newText, newSel ->
-                                            viewModel.updateFlowText(seg.key, newText, newSel)
-                                        },
-                                        onSelectionOnlyChange = { sel ->
-                                            viewModel.focusFlow(seg.key, sel)
-                                        },
-                                    )
+                        Text(
+                            text = "صفحة $currentVisiblePage من ${uiState.totalPages}",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        )
+                    }
+                }
+            } else {
+                // ---- SEAMLESS MOBILE CONTINUOUS FLOW (Virtualized LazyColumn, Zero Lag!) ----
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(paperTintColor),
+                    contentPadding = PaddingValues(
+                        start = 18.dp,
+                        end = 18.dp,
+                        top = 16.dp,
+                        bottom = if (uiState.isEditMode) 56.dp else 96.dp,
+                    ),
+                ) {
+                    itemsIndexed(
+                        items = uiState.segments,
+                        key = { _, seg -> seg.key },
+                    ) { _, seg ->
+                        RenderDocumentSegment(
+                            seg = seg,
+                            doc = doc,
+                            listNumberOffsets = emptyMap(),
+                            zoomScale = uiState.zoomScale,
+                            isEditMode = uiState.isEditMode,
+                            activeFlowKey = uiState.activeFlowKey,
+                            activeSelection = uiState.activeSelection,
+                            activeCell = uiState.activeCell,
+                            selectedTableId = uiState.selectedTableId,
+                            selectedImageBlockIndex = selectedImageBlockIndex,
+                            selectedBreakBlockIndex = selectedBreakBlockIndex,
+                            findQuery = uiState.findQuery,
+                            findMatchCase = uiState.findMatchCase,
+                            fonts = fonts,
+                            fontManager = fontManager,
+                            onFocusFlow = { key, sel ->
+                                selectedImageBlockIndex = null
+                                selectedBreakBlockIndex = null
+                                viewModel.focusFlow(key, sel)
+                            },
+                            onFlowChange = viewModel::updateFlowText,
+                            onToggleChecklist = viewModel::toggleChecklistItem,
+                            onOpenLink = { url ->
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                                 }
-
-                                is DocumentSegment.InlineImage -> {
-                                    val imgBytes = remember(seg.imageRun.embeddedImagePath, doc.addedMedia) {
-                                        seg.imageRun.embeddedImagePath?.let { doc.getMediaBytes(it) }
-                                    }
-                                    if (imgBytes != null) {
-                                        val isImgSelected = uiState.isEditMode && selectedImageBlockIndex == seg.blockIndex
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(vertical = 8.dp),
-                                            horizontalAlignment = when (seg.paragraph.alignment) {
-                                                ParagraphAlignment.CENTER -> Alignment.CenterHorizontally
-                                                ParagraphAlignment.LEFT -> Alignment.Start
-                                                else -> Alignment.End
-                                            },
-                                        ) {
-                                            if (isImgSelected) {
-                                                Surface(
-                                                    shape = RoundedCornerShape(10.dp),
-                                                    color = MaterialTheme.colorScheme.surfaceContainer,
-                                                    modifier = Modifier.padding(bottom = 4.dp),
-                                                ) {
-                                                    IconButton(
-                                                        onClick = {
-                                                            viewModel.deleteBlockByIndex(seg.blockIndex)
-                                                            selectedImageBlockIndex = null
-                                                        },
-                                                    ) {
-                                                        Icon(
-                                                            Icons.Outlined.DeleteOutline,
-                                                            contentDescription = "حذف الصورة",
-                                                            tint = MaterialTheme.colorScheme.error,
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                            AsyncImage(
-                                                model = imgBytes,
-                                                contentDescription = "صورة مضمّنة في المستند",
-                                                contentScale = ContentScale.Fit,
-                                                modifier = Modifier
-                                                    .fillMaxWidth(0.94f)
-                                                    .clip(RoundedCornerShape(4.dp))
-                                                    .border(
-                                                        width = if (isImgSelected) 2.dp else 0.dp,
-                                                        color = if (isImgSelected) MaterialTheme.colorScheme.primary
-                                                        else Color.Transparent,
-                                                        shape = RoundedCornerShape(4.dp),
-                                                    )
-                                                    .clickable(enabled = uiState.isEditMode) {
-                                                        selectedImageBlockIndex =
-                                                            if (isImgSelected) null else seg.blockIndex
-                                                    },
-                                            )
-                                        }
-                                    }
-                                }
-
-                                is DocumentSegment.TableBlock -> {
-                                    InteractiveTableBlockEditor(
-                                        table = seg.table,
-                                        isEditMode = uiState.isEditMode,
-                                        isSelected = uiState.isEditMode && uiState.selectedTableId == seg.table.id,
-                                        activeCell = uiState.activeCell,
-                                        fonts = fonts,
-                                        fontManager = fontManager,
-                                        onSelectCell = { r, c ->
-                                            selectedImageBlockIndex = null
-                                            selectedBreakBlockIndex = null
-                                            viewModel.selectTableCell(seg.table.id, r, c)
-                                        },
-                                        onCellTextChange = { r, c, txt ->
-                                            viewModel.updateTableCellText(seg.table.id, r, c, txt)
-                                        },
-                                        onAddRow = { viewModel.addTableRow(seg.table.id) },
-                                        onAddCol = { viewModel.addTableColumn(seg.table.id) },
-                                        onDeleteTable = { viewModel.deleteBlockByIndex(seg.blockIndex) },
-                                    )
-                                }
-
-                                is DocumentSegment.PageBreakBlock -> {
-                                    val isBreakSel = uiState.isEditMode && selectedBreakBlockIndex == seg.blockIndex
-                                    PageBreakBlockView(
-                                        isSelected = isBreakSel,
-                                        onSelect = {
-                                            if (uiState.isEditMode) {
-                                                selectedBreakBlockIndex =
-                                                    if (isBreakSel) null else seg.blockIndex
-                                            }
-                                        },
-                                        onDelete = {
-                                            viewModel.deleteBlockByIndex(seg.blockIndex)
-                                            selectedBreakBlockIndex = null
-                                        },
-                                    )
-                                }
-                            }
-                        }
-
-                        // Paper footer for Print Layout mode
-                        if (uiState.pageViewMode) {
-                            Spacer(Modifier.height(32.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = doc.pageSetup.presetLabel,
-                                    fontSize = 10.sp,
-                                    color = Color(0xFFA0A7AB),
-                                )
-                                Text(
-                                    text = "${doc.wordCount} كلمة · ${doc.usedFonts.size} خط",
-                                    fontSize = 10.sp,
-                                    color = Color(0xFFA0A7AB),
-                                )
-                            }
-                        }
+                            },
+                            onSelectImage = { idx ->
+                                selectedImageBlockIndex = if (selectedImageBlockIndex == idx) null else idx
+                            },
+                            onDeleteBlock = { idx ->
+                                viewModel.deleteBlockByIndex(idx)
+                                selectedImageBlockIndex = null
+                                selectedBreakBlockIndex = null
+                            },
+                            onSelectBreak = { idx ->
+                                selectedBreakBlockIndex = if (selectedBreakBlockIndex == idx) null else idx
+                            },
+                            onSelectTableCell = { tblId, r, c ->
+                                selectedImageBlockIndex = null
+                                selectedBreakBlockIndex = null
+                                viewModel.selectTableCell(tblId, r, c)
+                            },
+                            onCellTextChange = viewModel::updateTableCellText,
+                            onAddRow = viewModel::addTableRow,
+                            onDeleteRow = viewModel::deleteTableRow,
+                            onAddCol = viewModel::addTableColumn,
+                            onDeleteCol = viewModel::deleteTableColumn,
+                            onToggleHeaderRow = viewModel::toggleTableHeaderRow,
+                        )
                     }
                 }
             }
 
-            // Floating Pencil Edit FAB (Google Docs Read Mode)
+            // Floating Google Docs Pencil Edit FAB in Read Mode
             if (!uiState.isEditMode) {
                 FloatingActionButton(
                     onClick = { viewModel.setEditMode(true) },
@@ -742,13 +791,11 @@ fun EditorScreen(
                         .align(Alignment.BottomEnd)
                         .padding(end = 20.dp, bottom = 24.dp)
                         .testTag("editor_edit_fab"),
-                ) {
-                    Icon(Icons.Outlined.Edit, contentDescription = "تحرير المستند")
-                }
+                ) { Icon(Icons.Outlined.Edit, contentDescription = "تحرير المستند") }
             }
         }
 
-        // ---- Google Docs Docked Quick Formatting Bar (visible in Edit Mode above keyboard) ----
+        // ---- Docked Quick Formatting Toolbar (Edit Mode) ----
         AnimatedVisibility(visible = uiState.isEditMode) {
             EditorFormattingToolbar(
                 activeFontName = activeFontName,
@@ -758,6 +805,7 @@ fun EditorScreen(
                 isItalic = activeRun?.isItalic == true,
                 isUnderline = activeRun?.isUnderline == true,
                 isStrike = activeRun?.isStrikethrough == true,
+                hasCopiedStyle = uiState.copiedStyle != null,
                 textColorHex = activeRun?.textColorHex ?: "1A2124",
                 alignment = activeParagraph?.alignment ?: ParagraphAlignment.RIGHT,
                 isRtl = activeParagraph?.isRtl ?: true,
@@ -770,6 +818,12 @@ fun EditorScreen(
                 onToggleItalic = viewModel::toggleItalic,
                 onToggleUnderline = viewModel::toggleUnderline,
                 onToggleStrike = viewModel::toggleStrikethrough,
+                onOpenLink = { showLinkDialog = true },
+                onCopyOrApplyStyle = {
+                    if (uiState.copiedStyle != null) viewModel.applyCopiedStyle()
+                    else viewModel.copyActiveStyle()
+                },
+                onCancelCopiedStyle = viewModel::clearCopiedStyle,
                 onOpenColors = { showColorSheet = true },
                 onCycleAlignment = {
                     val next = when (activeParagraph?.alignment) {
@@ -783,6 +837,7 @@ fun EditorScreen(
                 onToggleDirection = viewModel::toggleDirection,
                 onToggleBullet = { viewModel.setListType(ListType.BULLET) },
                 onToggleNumbered = { viewModel.setListType(ListType.NUMBERED) },
+                onToggleChecklist = { viewModel.setListType(ListType.CHECKLIST) },
                 onDecreaseIndent = { viewModel.adjustIndent(-14f) },
                 onIncreaseIndent = { viewModel.adjustIndent(+14f) },
                 onClearFormatting = viewModel::clearFormatting,
@@ -798,6 +853,7 @@ fun EditorScreen(
             activeRun = activeRun,
             activeFontName = activeFontName,
             activeSizePt = activeSizePt,
+            hasCopiedStyle = uiState.copiedStyle != null,
             fonts = fonts,
             fontManager = fontManager,
             onToggleBold = viewModel::toggleBold,
@@ -806,6 +862,15 @@ fun EditorScreen(
             onToggleStrike = viewModel::toggleStrikethrough,
             onToggleSubscript = viewModel::toggleSubscript,
             onToggleSuperscript = viewModel::toggleSuperscript,
+            onOpenLinkEditor = {
+                showFormatSheet = false
+                showLinkDialog = true
+            },
+            onCopyOrApplyStyle = {
+                if (uiState.copiedStyle != null) viewModel.applyCopiedStyle()
+                else viewModel.copyActiveStyle()
+            },
+            onTransformCase = viewModel::transformTextCase,
             onSelectStyle = viewModel::setParagraphStyle,
             onOpenFontPicker = {
                 showFormatSheet = false
@@ -824,6 +889,7 @@ fun EditorScreen(
             onToggleDirection = viewModel::toggleDirection,
             onToggleBullet = { viewModel.setListType(ListType.BULLET) },
             onToggleNumbered = { viewModel.setListType(ListType.NUMBERED) },
+            onToggleChecklist = { viewModel.setListType(ListType.CHECKLIST) },
             onAdjustIndent = viewModel::adjustIndent,
             onLineSpacingChange = viewModel::setLineSpacing,
             onSpaceBeforeChange = viewModel::setSpaceBefore,
@@ -863,6 +929,7 @@ fun EditorScreen(
         PageSetupSheet(
             pageSetup = doc.pageSetup,
             onUpdatePageSetup = viewModel::updatePageSetup,
+            onOpenHeaderFooter = { showHeaderFooterDialog = true },
             onDismiss = { showPageSetupSheet = false },
         )
     }
@@ -870,9 +937,13 @@ fun EditorScreen(
     if (showInsertSheet) {
         InsertBlockSheet(
             onInsertImage = onPickImage,
-            onInsertTable = { viewModel.insertTable(3, 3) },
-            onInsertHorizontalRule = { viewModel.insertHorizontalRule() },
+            onInsertTableCustom = { showTableSizeDialog = true },
+            onInsertHorizontalRule = viewModel::insertHorizontalRule,
             onInsertPageBreak = viewModel::insertPageBreak,
+            onInsertLink = { showLinkDialog = true },
+            onInsertComment = { showCommentsSheet = true },
+            onOpenHeaderFooter = { showHeaderFooterDialog = true },
+            onOpenSymbolsAndDate = { showSymbolsSheet = true },
             onSetHeading = {
                 viewModel.setEditMode(true)
                 viewModel.setParagraphStyle(ParagraphStyle.HEADING_2)
@@ -889,6 +960,10 @@ fun EditorScreen(
                 viewModel.setEditMode(true)
                 viewModel.setListType(ListType.NUMBERED)
             },
+            onToggleChecklist = {
+                viewModel.setEditMode(true)
+                viewModel.setListType(ListType.CHECKLIST)
+            },
             onDismiss = { showInsertSheet = false },
         )
     }
@@ -903,15 +978,71 @@ fun EditorScreen(
 
     if (showWordCountDialog) {
         WordCountDialog(
-            doc = doc,
+            words = uiState.wordCount,
+            chars = uiState.characterCount,
+            paragraphs = uiState.paragraphCount,
+            totalPages = uiState.totalPages,
+            pagePresetLabel = doc.pageSetup.presetLabel,
+            usedFonts = uiState.usedFonts,
             onDismiss = { showWordCountDialog = false },
+        )
+    }
+
+    if (showLinkDialog) {
+        LinkEditorDialog(
+            initialUrl = activeRun?.linkUrl,
+            onSave = viewModel::applyLinkToSelection,
+            onDismiss = { showLinkDialog = false },
+        )
+    }
+
+    if (showTableSizeDialog) {
+        TableSizeDialog(
+            onConfirm = { r, c -> viewModel.insertTable(r, c) },
+            onDismiss = { showTableSizeDialog = false },
+        )
+    }
+
+    if (showHeaderFooterDialog) {
+        HeaderFooterDialog(
+            initialHeader = doc.pageSetup.headerText,
+            initialFooter = doc.pageSetup.footerText,
+            initialShowNumbers = doc.pageSetup.showPageNumbers,
+            onSave = viewModel::updateHeaderFooter,
+            onDismiss = { showHeaderFooterDialog = false },
+        )
+    }
+
+    if (showCommentsSheet) {
+        CommentsSheet(
+            comments = doc.comments,
+            quotePreview = viewModel.getSelectedTextSnippet(),
+            onAddComment = viewModel::addComment,
+            onToggleResolve = viewModel::toggleResolveComment,
+            onDelete = viewModel::deleteComment,
+            onDismiss = { showCommentsSheet = false },
+        )
+    }
+
+    if (showSymbolsSheet) {
+        SpecialSymbolsSheet(
+            onInsertText = viewModel::insertTextAtCursor,
+            onDismiss = { showSymbolsSheet = false },
+        )
+    }
+
+    if (showJumpPageDialog) {
+        JumpToPageDialog(
+            totalPages = uiState.totalPages,
+            onJump = viewModel::jumpToPage,
+            onDismiss = { showJumpPageDialog = false },
         )
     }
 
     if (showExportSheet) {
         ExportAndPreviewSheet(
             documentTitle = doc.title,
-            usedFonts = doc.usedFonts,
+            usedFonts = uiState.usedFonts,
             pdfPreviewBytes = uiState.pdfPreviewBytes,
             isExporting = uiState.isExporting,
             onRequestPdfPreview = viewModel::generatePdfPreview,
@@ -963,23 +1094,318 @@ fun EditorScreen(
     }
 }
 
-/**
- * Single seamless Google Docs–style BasicTextField spanning all consecutive paragraphs.
- * Uses OffsetMapping.Identity for rock-solid Arabic Gboard IME, cursor movement, and cross-paragraph selection.
- * Renders list markers (• / 1.), quote accent bars, callout shading, and horizontal rules cleanly via onTextLayout.
- */
+@Composable
+private fun PrintedPaperPageCard(
+    page: PaginatedPage,
+    doc: DocxDocumentModel,
+    paperTintColor: Color,
+    sheetWidthDp: androidx.compose.ui.unit.Dp,
+    sheetMinHeightDp: androidx.compose.ui.unit.Dp,
+    marginTopDp: androidx.compose.ui.unit.Dp,
+    marginBottomDp: androidx.compose.ui.unit.Dp,
+    marginStartDp: androidx.compose.ui.unit.Dp,
+    marginEndDp: androidx.compose.ui.unit.Dp,
+    zoomScale: Float,
+    isEditMode: Boolean,
+    activeFlowKey: String?,
+    activeSelection: TextRange,
+    activeCell: ActiveCellRef?,
+    selectedTableId: String?,
+    selectedImageBlockIndex: Int?,
+    selectedBreakBlockIndex: Int?,
+    findQuery: String,
+    findMatchCase: Boolean,
+    fonts: List<ResolvedFont>,
+    fontManager: FontManager,
+    onEditHeaderFooter: () -> Unit,
+    onJumpPage: () -> Unit,
+    onFocusFlow: (String, TextRange) -> Unit,
+    onFlowChange: (String, String, TextRange) -> Unit,
+    onToggleChecklist: (String) -> Unit,
+    onOpenLink: (String) -> Unit,
+    onSelectImage: (Int) -> Unit,
+    onDeleteBlock: (Int) -> Unit,
+    onSelectBreak: (Int) -> Unit,
+    onSelectTableCell: (String, Int, Int) -> Unit,
+    onCellTextChange: (String, Int, Int, String) -> Unit,
+    onAddRow: (String) -> Unit,
+    onDeleteRow: (String, Int) -> Unit,
+    onAddCol: (String) -> Unit,
+    onDeleteCol: (String, Int) -> Unit,
+    onToggleHeaderRow: (String) -> Unit,
+) {
+    Surface(
+        color = paperTintColor,
+        shape = RoundedCornerShape(4.dp),
+        modifier = Modifier
+            .width(sheetWidthDp)
+            .heightIn(min = sheetMinHeightDp)
+            .shadow(4.dp, RoundedCornerShape(4.dp))
+            .border(0.75.dp, Color(0xFFDCD6C9), RoundedCornerShape(4.dp)),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = sheetMinHeightDp),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                // Header Margin Area
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = marginTopDp)
+                        .clickable(enabled = isEditMode, onClick = onEditHeaderFooter)
+                        .padding(start = marginStartDp, end = marginEndDp, top = 8.dp, bottom = 4.dp),
+                    contentAlignment = Alignment.BottomStart,
+                ) {
+                    if (doc.pageSetup.headerText.isNotBlank()) {
+                        Text(
+                            text = doc.pageSetup.headerText,
+                            fontSize = 10.sp,
+                            color = Color(0xFF7D888E),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+
+                // Printable Body Segments for this specific paper page
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = marginStartDp, end = marginEndDp),
+                ) {
+                    page.segments.forEach { seg ->
+                        RenderDocumentSegment(
+                            seg = seg,
+                            doc = doc,
+                            listNumberOffsets = page.listNumberOffsetByBlockId,
+                            zoomScale = zoomScale,
+                            isEditMode = isEditMode,
+                            activeFlowKey = activeFlowKey,
+                            activeSelection = activeSelection,
+                            activeCell = activeCell,
+                            selectedTableId = selectedTableId,
+                            selectedImageBlockIndex = selectedImageBlockIndex,
+                            selectedBreakBlockIndex = selectedBreakBlockIndex,
+                            findQuery = findQuery,
+                            findMatchCase = findMatchCase,
+                            fonts = fonts,
+                            fontManager = fontManager,
+                            onFocusFlow = onFocusFlow,
+                            onFlowChange = onFlowChange,
+                            onToggleChecklist = onToggleChecklist,
+                            onOpenLink = onOpenLink,
+                            onSelectImage = onSelectImage,
+                            onDeleteBlock = onDeleteBlock,
+                            onSelectBreak = onSelectBreak,
+                            onSelectTableCell = onSelectTableCell,
+                            onCellTextChange = onCellTextChange,
+                            onAddRow = onAddRow,
+                            onDeleteRow = onDeleteRow,
+                            onAddCol = onAddCol,
+                            onDeleteCol = onDeleteCol,
+                            onToggleHeaderRow = onToggleHeaderRow,
+                        )
+                    }
+                }
+            }
+
+            // Footer Margin Area with live page number
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = marginBottomDp)
+                    .clickable(onClick = { if (isEditMode) onEditHeaderFooter() else onJumpPage() })
+                    .padding(start = marginStartDp, end = marginEndDp, top = 6.dp, bottom = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                Text(
+                    text = doc.pageSetup.footerText,
+                    fontSize = 9.5.sp,
+                    color = Color(0xFF8C969B),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (doc.pageSetup.showPageNumbers) {
+                    Text(
+                        text = "${page.pageNumber} / ${page.totalPages}",
+                        fontSize = 9.5.sp,
+                        color = Color(0xFF8C969B),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RenderDocumentSegment(
+    seg: DocumentSegment,
+    doc: DocxDocumentModel,
+    listNumberOffsets: Map<String, Int>,
+    zoomScale: Float,
+    isEditMode: Boolean,
+    activeFlowKey: String?,
+    activeSelection: TextRange,
+    activeCell: ActiveCellRef?,
+    selectedTableId: String?,
+    selectedImageBlockIndex: Int?,
+    selectedBreakBlockIndex: Int?,
+    findQuery: String,
+    findMatchCase: Boolean,
+    fonts: List<ResolvedFont>,
+    fontManager: FontManager,
+    onFocusFlow: (String, TextRange) -> Unit,
+    onFlowChange: (String, String, TextRange) -> Unit,
+    onToggleChecklist: (String) -> Unit,
+    onOpenLink: (String) -> Unit,
+    onSelectImage: (Int) -> Unit,
+    onDeleteBlock: (Int) -> Unit,
+    onSelectBreak: (Int) -> Unit,
+    onSelectTableCell: (String, Int, Int) -> Unit,
+    onCellTextChange: (String, Int, Int, String) -> Unit,
+    onAddRow: (String) -> Unit,
+    onDeleteRow: (String, Int) -> Unit,
+    onAddCol: (String) -> Unit,
+    onDeleteCol: (String, Int) -> Unit,
+    onToggleHeaderRow: (String) -> Unit,
+) {
+    val context = LocalContext.current
+
+    when (seg) {
+        is DocumentSegment.TextFlow -> {
+            UnifiedTextFlowEditor(
+                flow = seg,
+                listNumberOffsets = listNumberOffsets,
+                zoomScale = zoomScale,
+                isEditMode = isEditMode,
+                isActiveFlow = activeFlowKey == seg.key,
+                externalSelection = if (activeFlowKey == seg.key) activeSelection else null,
+                findQuery = findQuery,
+                findMatchCase = findMatchCase,
+                fonts = fonts,
+                fontManager = fontManager,
+                onFocus = { sel -> onFocusFlow(seg.key, sel) },
+                onTextAndSelectionChange = { newText, newSel -> onFlowChange(seg.key, newText, newSel) },
+                onSelectionOnlyChange = { sel -> onFocusFlow(seg.key, sel) },
+                onToggleChecklist = onToggleChecklist,
+                onOpenLink = onOpenLink,
+            )
+        }
+
+        is DocumentSegment.InlineImage -> {
+            val imgBytes = remember(seg.imageRun.embeddedImagePath, doc.addedMedia) {
+                seg.imageRun.embeddedImagePath?.let { doc.getMediaBytes(it) }
+            }
+            if (imgBytes != null) {
+                val isImgSelected = isEditMode && selectedImageBlockIndex == seg.blockIndex
+                val imgReq = remember(imgBytes) {
+                    ImageRequest.Builder(context)
+                        .data(imgBytes)
+                        .size(1200) // Downsample huge DOCX photos to prevent OOM crashes!
+                        .crossfade(false)
+                        .build()
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp),
+                    horizontalAlignment = when (seg.paragraph.alignment) {
+                        ParagraphAlignment.CENTER -> Alignment.CenterHorizontally
+                        ParagraphAlignment.LEFT -> Alignment.Start
+                        else -> Alignment.End
+                    },
+                ) {
+                    if (isImgSelected) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            modifier = Modifier.padding(bottom = 4.dp),
+                        ) {
+                            IconButton(onClick = { onDeleteBlock(seg.blockIndex) }) {
+                                Icon(Icons.Outlined.DeleteOutline, contentDescription = "حذف الصورة", tint = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                    AsyncImage(
+                        model = imgReq,
+                        contentDescription = "صورة مضمّنة في المستند",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth(0.94f)
+                            .clip(RoundedCornerShape(4.dp))
+                            .border(
+                                width = if (isImgSelected) 2.dp else 0.dp,
+                                color = if (isImgSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                shape = RoundedCornerShape(4.dp),
+                            )
+                            .clickable(enabled = isEditMode) { onSelectImage(seg.blockIndex) },
+                    )
+                }
+            }
+        }
+
+        is DocumentSegment.TableBlock -> {
+            InteractiveTableBlockEditor(
+                table = seg.table,
+                zoomScale = zoomScale,
+                isEditMode = isEditMode,
+                isSelected = isEditMode && selectedTableId == seg.table.id,
+                activeCell = activeCell,
+                fonts = fonts,
+                fontManager = fontManager,
+                onSelectCell = { r, c -> onSelectTableCell(seg.table.id, r, c) },
+                onCellTextChange = { r, c, txt -> onCellTextChange(seg.table.id, r, c, txt) },
+                onAddRow = { onAddRow(seg.table.id) },
+                onDeleteRow = {
+                    val rowIdx = activeCell?.takeIf { it.tableId == seg.table.id }?.rowIndex ?: seg.table.rows.lastIndex
+                    onDeleteRow(seg.table.id, rowIdx)
+                },
+                onAddCol = { onAddCol(seg.table.id) },
+                onDeleteCol = {
+                    val colIdx = activeCell?.takeIf { it.tableId == seg.table.id }?.colIndex ?: 0
+                    onDeleteCol(seg.table.id, colIdx)
+                },
+                onToggleHeader = { onToggleHeaderRow(seg.table.id) },
+                onDeleteTable = { onDeleteBlock(seg.blockIndex) },
+            )
+        }
+
+        is DocumentSegment.PageBreakBlock -> {
+            if (isEditMode) {
+                val isBreakSel = selectedBreakBlockIndex == seg.blockIndex
+                PageBreakBlockView(
+                    isSelected = isBreakSel,
+                    onSelect = { onSelectBreak(seg.blockIndex) },
+                    onDelete = { onDeleteBlock(seg.blockIndex) },
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun UnifiedTextFlowEditor(
     flow: DocumentSegment.TextFlow,
+    listNumberOffsets: Map<String, Int>,
+    zoomScale: Float,
     isEditMode: Boolean,
     isActiveFlow: Boolean,
     externalSelection: TextRange?,
     findQuery: String,
+    findMatchCase: Boolean,
     fonts: List<ResolvedFont>,
     fontManager: FontManager,
     onFocus: (TextRange) -> Unit,
     onTextAndSelectionChange: (String, TextRange) -> Unit,
     onSelectionOnlyChange: (TextRange) -> Unit,
+    onToggleChecklist: (String) -> Unit,
+    onOpenLink: (String) -> Unit,
 ) {
     val combinedText = flow.combinedText
     var tfv by remember(flow.key) {
@@ -987,16 +1413,12 @@ private fun UnifiedTextFlowEditor(
             TextFieldValue(
                 text = combinedText,
                 selection = externalSelection?.let {
-                    TextRange(
-                        it.start.coerceIn(0, combinedText.length),
-                        it.end.coerceIn(0, combinedText.length),
-                    )
+                    TextRange(it.start.coerceIn(0, combinedText.length), it.end.coerceIn(0, combinedText.length))
                 } ?: TextRange.Zero,
             )
         )
     }
 
-    // Keep local TextFieldValue synced when undo/redo/find-replace/formatting mutates the document
     LaunchedEffect(combinedText) {
         if (tfv.text != combinedText) {
             val safeStart = tfv.selection.start.coerceIn(0, combinedText.length)
@@ -1005,47 +1427,56 @@ private fun UnifiedTextFlowEditor(
         }
     }
 
-    // Sync selection when jumping from Document Outline
     LaunchedEffect(isActiveFlow, externalSelection) {
-        if (isActiveFlow && externalSelection != null && tfv.selection != externalSelection) {
+        if (isActiveFlow && externalSelection != null) {
             val clamped = TextRange(
                 externalSelection.start.coerceIn(0, tfv.text.length),
                 externalSelection.end.coerceIn(0, tfv.text.length),
             )
-            if (tfv.selection != clamped) {
-                tfv = tfv.copy(selection = clamped)
-            }
+            if (tfv.selection != clamped) tfv = tfv.copy(selection = clamped)
         }
     }
 
     var textLayout by remember(flow.key) { mutableStateOf<TextLayoutResult?>(null) }
 
-    val visualTransformation = remember(flow.paragraphs, findQuery, fonts) {
-        UnifiedFlowVisualTransformation(
+    val styledAnnotated = remember(flow.paragraphs, findQuery, findMatchCase, fonts, zoomScale) {
+        buildStyledFlowAnnotatedString(
+            raw = combinedText,
             paragraphs = flow.paragraphs,
             findQuery = findQuery,
+            findMatchCase = findMatchCase,
+            zoomScale = zoomScale,
             fontManager = fontManager,
             fonts = fonts,
         )
+    }
+
+    val visualTransformation = remember(styledAnnotated) {
+        VisualTransformation { TransformedText(styledAnnotated, OffsetMapping.Identity) }
     }
 
     val firstParagraph = flow.paragraphs.firstOrNull()
     val layoutDir = if (firstParagraph?.isRtl != false) LayoutDirection.Rtl else LayoutDirection.Ltr
     val baseFontFamily = fontManager.getComposeFontFamily(firstParagraph?.dominantFont ?: "Cairo", fonts)
     val density = LocalDensity.current
+    val accentColor = MaterialTheme.colorScheme.primary
+    val ruleColor = Color(0xFFC8C2B4)
 
-    // Precompute list marker labels ("•" or "1.", "2.") for each paragraph in this flow
-    val listMarkers = remember(flow.paragraphs) {
+    val listMarkers = remember(flow.paragraphs, listNumberOffsets) {
         var counter = 0
         flow.paragraphs.map { p ->
             when (p.listType) {
                 ListType.NUMBERED -> {
-                    counter++
+                    counter = listNumberOffsets[p.id] ?: (counter + 1)
                     "$counter."
                 }
                 ListType.BULLET -> {
                     counter = 0
                     "•"
+                }
+                ListType.CHECKLIST -> {
+                    counter = 0
+                    null // rendered as interactive checkbox icon!
                 }
                 ListType.NONE -> {
                     counter = 0
@@ -1055,22 +1486,17 @@ private fun UnifiedTextFlowEditor(
         }
     }
 
-    val accentColor = MaterialTheme.colorScheme.primary
-    val ruleColor = Color(0xFFC8C2B4)
-
     CompositionLocalProvider(LocalLayoutDirection provides layoutDir) {
         Box(modifier = Modifier.fillMaxWidth()) {
-            // Draw paragraph background shading, quote accent bars, and bottom borders / horizontal rules
             val layout = textLayout
-            val fieldModifier = Modifier
+            val decoModifier = Modifier
                 .fillMaxWidth()
                 .drawBehind {
                     if (layout == null) return@drawBehind
                     val docLen = layout.layoutInput.text.length
                     flow.paragraphs.forEachIndexed { pIdx, p ->
                         val range = flow.paragraphRanges.getOrNull(pIdx) ?: return@forEachIndexed
-                        val hasDecoration = p.shadingHex != null || p.hasStartAccentBorder || p.hasBottomBorder
-                        if (!hasDecoration) return@forEachIndexed
+                        if (p.shadingHex == null && !p.hasStartAccentBorder && !p.hasBottomBorder) return@forEachIndexed
 
                         val safeStart = range.first.coerceIn(0, docLen)
                         val safeEnd = (if (range.isEmpty()) range.first else range.last).coerceIn(0, docLen)
@@ -1101,228 +1527,267 @@ private fun UnifiedTextFlowEditor(
                         if (p.hasBottomBorder) {
                             val isRuleOnly = p.textRunsOnly().all { it.text.isEmpty() }
                             val lineY = if (isRuleOnly) (topY + bottomY) / 2f else bottomY + 3f
-                            val strokeW = with(density) { if (isRuleOnly) 1.25.dp.toPx() else 1.dp.toPx() }
                             drawLine(
                                 color = ruleColor,
                                 start = Offset(0f, lineY),
                                 end = Offset(size.width, lineY),
-                                strokeWidth = strokeW,
+                                strokeWidth = with(density) { if (isRuleOnly) 1.25.dp.toPx() else 1.dp.toPx() },
                             )
                         }
                     }
                 }
-                .onFocusChanged { if (it.isFocused) onFocus(tfv.selection) }
 
-            BasicTextField(
-                value = tfv,
-                onValueChange = { updated ->
-                    if (!isEditMode) {
-                        // In Read Mode allow selection/copy without mutating text
-                        tfv = tfv.copy(selection = updated.selection)
-                        onSelectionOnlyChange(updated.selection)
-                        return@BasicTextField
-                    }
-                    val textChanged = updated.text != tfv.text
-                    tfv = updated
-                    if (textChanged) {
-                        onTextAndSelectionChange(updated.text, updated.selection)
-                    } else {
-                        onSelectionOnlyChange(updated.selection)
-                    }
-                },
-                readOnly = !isEditMode,
-                textStyle = TextStyle(
-                    fontFamily = baseFontFamily,
-                    fontSize = (firstParagraph?.dominantSizePt ?: 14f).sp,
-                    lineHeight = ((firstParagraph?.dominantSizePt ?: 14f) * (firstParagraph?.lineSpacingMultiplier ?: 1.35f)).sp,
-                    textAlign = when (firstParagraph?.alignment) {
-                        ParagraphAlignment.CENTER -> TextAlign.Center
-                        ParagraphAlignment.LEFT -> TextAlign.Left
-                        ParagraphAlignment.JUSTIFY -> TextAlign.Justify
-                        else -> TextAlign.Right
+            if (!isEditMode) {
+                // Lightweight Text rendering in Read Mode -> instant 120 fps scrolling on massive files!
+                val firstLinkUrl = remember(flow.paragraphs) {
+                    flow.paragraphs.flatMap { it.runs }.firstOrNull { !it.linkUrl.isNullOrBlank() }?.linkUrl
+                }
+                Text(
+                    text = styledAnnotated,
+                    style = TextStyle(
+                        fontFamily = baseFontFamily,
+                        fontSize = ((firstParagraph?.dominantSizePt ?: 14f) * zoomScale).sp,
+                        lineHeight = ((firstParagraph?.dominantSizePt ?: 14f) * (firstParagraph?.lineSpacingMultiplier ?: 1.35f) * zoomScale).sp,
+                        textAlign = when (firstParagraph?.alignment) {
+                            ParagraphAlignment.CENTER -> TextAlign.Center
+                            ParagraphAlignment.LEFT -> TextAlign.Left
+                            ParagraphAlignment.JUSTIFY -> TextAlign.Justify
+                            else -> TextAlign.Right
+                        },
+                        textDirection = if (firstParagraph?.isRtl != false) TextDirection.Rtl else TextDirection.Ltr,
+                        color = Color(0xFF1A2124),
+                    ),
+                    onTextLayout = { textLayout = it },
+                    modifier = decoModifier.then(
+                        if (firstLinkUrl != null) Modifier.clickable { onOpenLink(firstLinkUrl) }
+                        else Modifier
+                    ),
+                )
+            } else {
+                BasicTextField(
+                    value = tfv,
+                    onValueChange = { updated ->
+                        val textChanged = updated.text != tfv.text
+                        tfv = updated
+                        if (textChanged) onTextAndSelectionChange(updated.text, updated.selection)
+                        else onSelectionOnlyChange(updated.selection)
                     },
-                    textDirection = if (firstParagraph?.isRtl != false) TextDirection.Rtl else TextDirection.Ltr,
-                    color = Color(0xFF1A2124),
-                ),
-                visualTransformation = visualTransformation,
-                cursorBrush = SolidColor(accentColor),
-                onTextLayout = { textLayout = it },
-                modifier = fieldModifier.testTag("editor_unified_text_field"),
-                decorationBox = { inner ->
-                    Box(modifier = Modifier.fillMaxWidth()) {
-                        if (tfv.text.isEmpty() && flow.paragraphs.size == 1) {
-                            Text(
-                                text = "ابدأ الكتابة هنا…",
-                                style = TextStyle(
-                                    fontFamily = baseFontFamily,
-                                    fontSize = 15.sp,
-                                    color = Color(0xFFA0A7AB),
-                                    textAlign = if (firstParagraph?.isRtl != false) TextAlign.Right else TextAlign.Left,
-                                ),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+                    textStyle = TextStyle(
+                        fontFamily = baseFontFamily,
+                        fontSize = ((firstParagraph?.dominantSizePt ?: 14f) * zoomScale).sp,
+                        lineHeight = ((firstParagraph?.dominantSizePt ?: 14f) * (firstParagraph?.lineSpacingMultiplier ?: 1.35f) * zoomScale).sp,
+                        textAlign = when (firstParagraph?.alignment) {
+                            ParagraphAlignment.CENTER -> TextAlign.Center
+                            ParagraphAlignment.LEFT -> TextAlign.Left
+                            ParagraphAlignment.JUSTIFY -> TextAlign.Justify
+                            else -> TextAlign.Right
+                        },
+                        textDirection = if (firstParagraph?.isRtl != false) TextDirection.Rtl else TextDirection.Ltr,
+                        color = Color(0xFF1A2124),
+                    ),
+                    visualTransformation = visualTransformation,
+                    cursorBrush = SolidColor(accentColor),
+                    onTextLayout = { textLayout = it },
+                    modifier = decoModifier
+                        .onFocusChanged { if (it.isFocused) onFocus(tfv.selection) }
+                        .testTag("editor_unified_text_field"),
+                    decorationBox = { inner ->
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            if (tfv.text.isEmpty() && flow.paragraphs.size == 1) {
+                                Text(
+                                    text = "ابدأ الكتابة هنا…",
+                                    style = TextStyle(
+                                        fontFamily = baseFontFamily,
+                                        fontSize = (15f * zoomScale).sp,
+                                        color = Color(0xFFA0A7AB),
+                                        textAlign = if (firstParagraph?.isRtl != false) TextAlign.Right else TextAlign.Left,
+                                    ),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                            inner()
                         }
-                        inner()
-                    }
-                },
-            )
+                    },
+                )
+            }
 
-            // Crisp bullet/number marker overlay aligned accurately to each list paragraph's first line
+            // Bullet/Number labels & interactive Checklist checkboxes aligned via TextLayoutResult
             if (layout != null) {
                 val docLen = layout.layoutInput.text.length
                 flow.paragraphs.forEachIndexed { pIdx, p ->
-                    val marker = listMarkers.getOrNull(pIdx) ?: return@forEachIndexed
                     val range = flow.paragraphRanges.getOrNull(pIdx) ?: return@forEachIndexed
                     val safeOffset = range.first.coerceIn(0, docLen)
                     val lineIdx = layout.getLineForOffset(safeOffset)
                     val lineTopPx = layout.getLineTop(lineIdx)
-                    val indentOffsetPx = with(density) { (p.indentStartPt.coerceIn(0f, 96f) * 0.65f).dp.roundToPx() }
-                    val markerFont = fontManager.getComposeFontFamily(p.dominantFont, fonts)
+                    val indentOffsetPx = with(density) { (p.indentStartPt.coerceIn(0f, 96f) * 0.65f * zoomScale).dp.roundToPx() }
 
-                    Text(
-                        text = marker,
-                        style = TextStyle(
-                            fontFamily = markerFont,
-                            fontSize = p.dominantSizePt.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = accentColor,
-                        ),
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .offset { IntOffset(x = indentOffsetPx, y = lineTopPx.roundToInt()) },
-                    )
+                    if (p.listType == ListType.CHECKLIST) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .offset { IntOffset(x = indentOffsetPx - 6, y = lineTopPx.roundToInt() - 4) }
+                                .clip(CircleShape)
+                                .clickable { onToggleChecklist(p.id) }
+                                .padding(2.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (p.isChecked) Icons.Outlined.CheckBox
+                                else Icons.Outlined.CheckBoxOutlineBlank,
+                                contentDescription = if (p.isChecked) "مهمة مكتملة" else "مهمة غير مكتملة",
+                                tint = accentColor,
+                                modifier = Modifier.size((18f * zoomScale).coerceIn(15f, 24f).dp),
+                            )
+                        }
+                    } else {
+                        val marker = listMarkers.getOrNull(pIdx) ?: return@forEachIndexed
+                        val markerFont = fontManager.getComposeFontFamily(p.dominantFont, fonts)
+                        Text(
+                            text = marker,
+                            style = TextStyle(
+                                fontFamily = markerFont,
+                                fontSize = (p.dominantSizePt * zoomScale).sp,
+                                fontWeight = FontWeight.Bold,
+                                color = accentColor,
+                            ),
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .offset { IntOffset(x = indentOffsetPx, y = lineTopPx.roundToInt()) },
+                        )
+                    }
                 }
             }
         }
     }
 }
 
-private class UnifiedFlowVisualTransformation(
-    private val paragraphs: List<DocBlock.Paragraph>,
-    private val findQuery: String,
-    private val fontManager: FontManager,
-    private val fonts: List<ResolvedFont>,
-) : VisualTransformation {
-    override fun filter(text: AnnotatedString): TransformedText {
-        val raw = text.text
-        if (raw.isEmpty() || paragraphs.isEmpty()) {
-            return TransformedText(text, OffsetMapping.Identity)
-        }
+private fun buildStyledFlowAnnotatedString(
+    raw: String,
+    paragraphs: List<DocBlock.Paragraph>,
+    findQuery: String,
+    findMatchCase: Boolean,
+    zoomScale: Float,
+    fontManager: FontManager,
+    fonts: List<ResolvedFont>,
+): AnnotatedString {
+    if (raw.isEmpty() || paragraphs.isEmpty()) return AnnotatedString(raw)
 
-        val styled = buildAnnotatedString {
-            append(raw)
-            var cursor = 0
-            paragraphs.forEachIndexed { pIdx, p ->
-                val tRuns = p.textRunsOnly()
-                val pTextLen = tRuns.sumOf { it.text.length }
-                val pStart = cursor.coerceAtMost(raw.length)
-                val pEnd = if (pIdx < paragraphs.lastIndex) {
-                    (cursor + pTextLen + 1).coerceAtMost(raw.length) // include joining '\n'
+    return buildAnnotatedString {
+        append(raw)
+        var cursor = 0
+        paragraphs.forEachIndexed { pIdx, p ->
+            val tRuns = p.textRunsOnly()
+            val pTextLen = tRuns.sumOf { it.text.length }
+            val pStart = cursor.coerceIn(0, raw.length)
+            val pEnd = if (pIdx < paragraphs.lastIndex) {
+                (cursor + pTextLen + 1).coerceIn(pStart, raw.length)
+            } else {
+                (cursor + pTextLen).coerceIn(pStart, raw.length)
+            }
+
+            if (pEnd > pStart) {
+                val baseIndentSp = (p.indentStartPt.coerceIn(0f, 96f) * 0.65f * zoomScale).sp
+                val listGutterSp = when (p.listType) {
+                    ListType.CHECKLIST -> (24f * zoomScale).sp
+                    ListType.BULLET, ListType.NUMBERED -> (22f * zoomScale).sp
+                    ListType.NONE -> 0.sp
+                }
+                val accentPadSp = if (p.hasStartAccentBorder) 10.sp else 0.sp
+                val totalIndent = (baseIndentSp.value + listGutterSp.value + accentPadSp.value).sp
+
+                addStyle(
+                    ComposeParagraphStyle(
+                        textAlign = when (p.alignment) {
+                            ParagraphAlignment.CENTER -> TextAlign.Center
+                            ParagraphAlignment.LEFT -> TextAlign.Left
+                            ParagraphAlignment.JUSTIFY -> TextAlign.Justify
+                            ParagraphAlignment.RIGHT -> TextAlign.Right
+                        },
+                        textDirection = if (p.isRtl) TextDirection.Rtl else TextDirection.Ltr,
+                        lineHeight = (p.dominantSizePt * p.lineSpacingMultiplier * zoomScale).sp,
+                        textIndent = if (totalIndent.value > 0f) {
+                            TextIndent(firstLine = totalIndent, restLine = totalIndent)
+                        } else TextIndent.None,
+                    ),
+                    pStart,
+                    pEnd,
+                )
+            }
+
+            var runCursor = cursor
+            tRuns.forEach { run ->
+                val len = run.text.length
+                if (len <= 0 || runCursor >= raw.length) return@forEach
+                val rStart = runCursor
+                val rEnd = (runCursor + len).coerceAtMost(raw.length)
+                runCursor = rEnd
+
+                val isLink = !run.linkUrl.isNullOrBlank()
+                val isCheckedStrike = p.listType == ListType.CHECKLIST && p.isChecked
+                val dec = when {
+                    (run.isUnderline || isLink) && (run.isStrikethrough || isCheckedStrike) ->
+                        TextDecoration.combine(listOf(TextDecoration.Underline, TextDecoration.LineThrough))
+                    run.isUnderline || isLink -> TextDecoration.Underline
+                    run.isStrikethrough || isCheckedStrike -> TextDecoration.LineThrough
+                    else -> TextDecoration.None
+                }
+                val baseline = when {
+                    run.isSuperscript -> BaselineShift.Superscript
+                    run.isSubscript -> BaselineShift.Subscript
+                    else -> BaselineShift.None
+                }
+                val effectiveSize = if (run.isSuperscript || run.isSubscript) {
+                    (run.fontSizePt * 0.72f * zoomScale).coerceAtLeast(8f)
                 } else {
-                    (cursor + pTextLen).coerceAtMost(raw.length)
+                    (run.fontSizePt * zoomScale).coerceAtLeast(8f)
                 }
 
-                // Paragraph-level style (alignment, direction, line height, indent)
-                if (pEnd > pStart) {
-                    val baseIndentSp = (p.indentStartPt.coerceIn(0f, 96f) * 0.65f).sp
-                    val listGutterSp = if (p.listType != ListType.NONE) 22.sp else 0.sp
-                    val accentPadSp = if (p.hasStartAccentBorder) 10.sp else 0.sp
-                    val totalIndent = (baseIndentSp.value + listGutterSp.value + accentPadSp.value).sp
-
-                    addStyle(
-                        ComposeParagraphStyle(
-                            textAlign = when (p.alignment) {
-                                ParagraphAlignment.CENTER -> TextAlign.Center
-                                ParagraphAlignment.LEFT -> TextAlign.Left
-                                ParagraphAlignment.JUSTIFY -> TextAlign.Justify
-                                ParagraphAlignment.RIGHT -> TextAlign.Right
-                            },
-                            textDirection = if (p.isRtl) TextDirection.Rtl else TextDirection.Ltr,
-                            lineHeight = (p.dominantSizePt * p.lineSpacingMultiplier).sp,
-                            textIndent = if (totalIndent.value > 0f) {
-                                TextIndent(firstLine = totalIndent, restLine = totalIndent)
-                            } else {
-                                TextIndent.None
-                            },
-                        ),
-                        pStart,
-                        pEnd,
-                    )
-                }
-
-                // Character/run-level styles (custom font family, size, bold/italic/underline/strike/sub/sup, colors)
-                var runCursor = cursor
-                tRuns.forEach { run ->
-                    val len = run.text.length
-                    if (len <= 0 || runCursor >= raw.length) return@forEach
-                    val rStart = runCursor
-                    val rEnd = (runCursor + len).coerceAtMost(raw.length)
-                    runCursor = rEnd
-
-                    val dec = when {
-                        run.isUnderline && run.isStrikethrough ->
-                            TextDecoration.combine(listOf(TextDecoration.Underline, TextDecoration.LineThrough))
-                        run.isUnderline -> TextDecoration.Underline
-                        run.isStrikethrough -> TextDecoration.LineThrough
-                        else -> TextDecoration.None
-                    }
-                    val baseline = when {
-                        run.isSuperscript -> BaselineShift.Superscript
-                        run.isSubscript -> BaselineShift.Subscript
-                        else -> BaselineShift.None
-                    }
-                    val effectiveSize = if (run.isSuperscript || run.isSubscript) {
-                        (run.fontSizePt * 0.72f).coerceAtLeast(8f)
-                    } else {
-                        run.fontSizePt
-                    }
-
-                    addStyle(
-                        SpanStyle(
-                            fontFamily = fontManager.getComposeFontFamily(run.fontFamily, fonts),
-                            fontSize = effectiveSize.sp,
-                            fontWeight = if (run.isBold) FontWeight.Bold else FontWeight.Normal,
-                            fontStyle = if (run.isItalic) FontStyle.Italic else FontStyle.Normal,
-                            textDecoration = dec,
-                            baselineShift = baseline,
-                            color = parseHexColorSafe(run.textColorHex, Color(0xFF1A2124)),
-                            background = run.highlightColorHex?.let {
-                                parseHexColorSafe(it, Color.Transparent)
-                            } ?: Color.Unspecified,
-                        ),
-                        rStart,
-                        rEnd,
-                    )
-                }
-
-                cursor += pTextLen + if (pIdx < paragraphs.lastIndex) 1 else 0
+                addStyle(
+                    SpanStyle(
+                        fontFamily = fontManager.getComposeFontFamily(run.fontFamily, fonts),
+                        fontSize = effectiveSize.sp,
+                        fontWeight = if (run.isBold) FontWeight.Bold else FontWeight.Normal,
+                        fontStyle = if (run.isItalic) FontStyle.Italic else FontStyle.Normal,
+                        textDecoration = dec,
+                        baselineShift = baseline,
+                        color = when {
+                            isLink -> Color(0xFF1B4D5C)
+                            isCheckedStrike -> Color(0xFF7D888E)
+                            else -> parseHexColorSafe(run.textColorHex, Color(0xFF1A2124))
+                        },
+                        background = run.highlightColorHex?.let {
+                            parseHexColorSafe(it, Color.Transparent)
+                        } ?: Color.Unspecified,
+                    ),
+                    rStart,
+                    rEnd,
+                )
             }
+            cursor += pTextLen + if (pIdx < paragraphs.lastIndex) 1 else 0
+        }
 
-            // Live search highlight overlay
-            if (findQuery.isNotEmpty()) {
-                var searchIdx = 0
-                while (true) {
-                    val found = raw.indexOf(findQuery, searchIdx, ignoreCase = false)
-                    if (found < 0) break
+        if (findQuery.isNotEmpty()) {
+            var searchIdx = 0
+            while (true) {
+                val found = raw.indexOf(findQuery, searchIdx, ignoreCase = !findMatchCase)
+                if (found < 0) break
+                val end = (found + findQuery.length).coerceAtMost(raw.length)
+                if (end > found) {
                     addStyle(
-                        SpanStyle(
-                            background = Color(0xFFFFD54F),
-                            color = Color(0xFF1A2124),
-                        ),
+                        SpanStyle(background = Color(0xFFFFD54F), color = Color(0xFF1A2124)),
                         found,
-                        (found + findQuery.length).coerceAtMost(raw.length),
+                        end,
                     )
-                    searchIdx = found + findQuery.length
                 }
+                searchIdx = found + findQuery.length
             }
         }
-        return TransformedText(styled, OffsetMapping.Identity)
     }
 }
 
 @Composable
 private fun InteractiveTableBlockEditor(
     table: DocBlock.Table,
+    zoomScale: Float,
     isEditMode: Boolean,
     isSelected: Boolean,
     activeCell: ActiveCellRef?,
@@ -1331,7 +1796,10 @@ private fun InteractiveTableBlockEditor(
     onSelectCell: (Int, Int) -> Unit,
     onCellTextChange: (Int, Int, String) -> Unit,
     onAddRow: () -> Unit,
+    onDeleteRow: () -> Unit,
     onAddCol: () -> Unit,
+    onDeleteCol: () -> Unit,
+    onToggleHeader: () -> Unit,
     onDeleteTable: () -> Unit,
 ) {
     val borderColor = parseHexColorSafe(table.borderColorHex, Color(0xFFC8C2B4))
@@ -1340,29 +1808,26 @@ private fun InteractiveTableBlockEditor(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 10.dp),
+            .padding(vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         AnimatedVisibility(visible = isSelected) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
             ) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = MaterialTheme.colorScheme.surfaceContainer,
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = onAddRow) {
-                            Icon(Icons.Outlined.AddBox, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("+ صف", fontSize = 12.sp)
-                        }
-                        TextButton(onClick = onAddCol) {
-                            Icon(Icons.Outlined.AddBox, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("+ عمود", fontSize = 12.sp)
-                        }
+                        TextButton(onClick = onAddRow) { Text("+ صف", fontSize = 12.sp) }
+                        TextButton(onClick = onDeleteRow) { Text("− صف", fontSize = 12.sp) }
+                        TextButton(onClick = onAddCol) { Text("+ عمود", fontSize = 12.sp) }
+                        TextButton(onClick = onDeleteCol) { Text("− عمود", fontSize = 12.sp) }
+                        TextButton(onClick = onToggleHeader) { Text("ترويسة", fontSize = 12.sp) }
                         IconButton(onClick = onDeleteTable) {
                             Icon(
                                 Icons.Outlined.DeleteOutline,
@@ -1406,26 +1871,43 @@ private fun InteractiveTableBlockEditor(
                                     )
                                     .padding(horizontal = 6.dp, vertical = 7.dp),
                             ) {
-                                BasicTextField(
-                                    value = cell.plainText,
-                                    onValueChange = { if (isEditMode) onCellTextChange(rIdx, cIdx, it) },
-                                    readOnly = !isEditMode,
-                                    textStyle = TextStyle(
-                                        fontFamily = cellFont,
-                                        fontSize = (firstRun?.fontSizePt ?: 12f).sp,
-                                        fontWeight = if (firstRun?.isBold == true || row.isHeader) FontWeight.Bold else FontWeight.Normal,
-                                        color = cellTextColor,
-                                        textAlign = when (firstP?.alignment) {
-                                            ParagraphAlignment.RIGHT -> TextAlign.Right
-                                            ParagraphAlignment.LEFT -> TextAlign.Left
-                                            else -> TextAlign.Center
-                                        },
-                                    ),
-                                    cursorBrush = SolidColor(cellTextColor),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .onFocusChanged { if (it.isFocused && isEditMode) onSelectCell(rIdx, cIdx) },
-                                )
+                                if (!isEditMode) {
+                                    Text(
+                                        text = cell.plainText,
+                                        style = TextStyle(
+                                            fontFamily = cellFont,
+                                            fontSize = ((firstRun?.fontSizePt ?: 12f) * zoomScale).sp,
+                                            fontWeight = if (firstRun?.isBold == true || row.isHeader) FontWeight.Bold else FontWeight.Normal,
+                                            color = cellTextColor,
+                                            textAlign = when (firstP?.alignment) {
+                                                ParagraphAlignment.RIGHT -> TextAlign.Right
+                                                ParagraphAlignment.LEFT -> TextAlign.Left
+                                                else -> TextAlign.Center
+                                            },
+                                        ),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                } else {
+                                    BasicTextField(
+                                        value = cell.plainText,
+                                        onValueChange = { onCellTextChange(rIdx, cIdx, it) },
+                                        textStyle = TextStyle(
+                                            fontFamily = cellFont,
+                                            fontSize = ((firstRun?.fontSizePt ?: 12f) * zoomScale).sp,
+                                            fontWeight = if (firstRun?.isBold == true || row.isHeader) FontWeight.Bold else FontWeight.Normal,
+                                            color = cellTextColor,
+                                            textAlign = when (firstP?.alignment) {
+                                                ParagraphAlignment.RIGHT -> TextAlign.Right
+                                                ParagraphAlignment.LEFT -> TextAlign.Left
+                                                else -> TextAlign.Center
+                                            },
+                                        ),
+                                        cursorBrush = SolidColor(cellTextColor),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .onFocusChanged { if (it.isFocused) onSelectCell(rIdx, cIdx) },
+                                    )
+                                }
                             }
                         }
                     }
@@ -1444,7 +1926,7 @@ private fun PageBreakBlockView(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 14.dp)
+            .padding(vertical = 12.dp)
             .clickable(onClick = onSelect),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1462,12 +1944,7 @@ private fun PageBreakBlockView(
                 Text("فاصل صفحة", fontSize = 11.sp, color = Color(0xFF4F5C62))
                 if (isSelected) {
                     IconButton(onClick = onDelete) {
-                        Icon(
-                            Icons.Outlined.Close,
-                            contentDescription = "حذف فاصل الصفحة",
-                            modifier = Modifier.size(16.dp),
-                            tint = MaterialTheme.colorScheme.error,
-                        )
+                        Icon(Icons.Outlined.Close, contentDescription = "حذف فاصل الصفحة", modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
                     }
                 }
             }
@@ -1485,6 +1962,7 @@ private fun EditorFormattingToolbar(
     isItalic: Boolean,
     isUnderline: Boolean,
     isStrike: Boolean,
+    hasCopiedStyle: Boolean,
     textColorHex: String,
     alignment: ParagraphAlignment,
     isRtl: Boolean,
@@ -1497,11 +1975,15 @@ private fun EditorFormattingToolbar(
     onToggleItalic: () -> Unit,
     onToggleUnderline: () -> Unit,
     onToggleStrike: () -> Unit,
+    onOpenLink: () -> Unit,
+    onCopyOrApplyStyle: () -> Unit,
+    onCancelCopiedStyle: () -> Unit,
     onOpenColors: () -> Unit,
     onCycleAlignment: () -> Unit,
     onToggleDirection: () -> Unit,
     onToggleBullet: () -> Unit,
     onToggleNumbered: () -> Unit,
+    onToggleChecklist: () -> Unit,
     onDecreaseIndent: () -> Unit,
     onIncreaseIndent: () -> Unit,
     onClearFormatting: () -> Unit,
@@ -1514,7 +1996,26 @@ private fun EditorFormattingToolbar(
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column {
-            if (selectedCharCount > 0) {
+            if (hasCopiedStyle) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.secondaryContainer)
+                        .padding(horizontal = 12.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        "التنسيق منسوخ — حدد نصاً واضغط تطبيق",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                    Row {
+                        TextButton(onClick = onCopyOrApplyStyle) { Text("تطبيق") }
+                        TextButton(onClick = onCancelCopiedStyle) { Text("إلغاء") }
+                    }
+                }
+            } else if (selectedCharCount > 0) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1541,10 +2042,7 @@ private fun EditorFormattingToolbar(
                 ToolbarToggleIcon(isUnderline, onToggleUnderline, Icons.Outlined.FormatUnderlined, "تسطير", "toolbar_underline")
                 ToolbarToggleIcon(isStrike, onToggleStrike, Icons.Outlined.FormatStrikethrough, "يتوسطه خط", "toolbar_strike")
 
-                IconButton(
-                    onClick = onOpenColors,
-                    modifier = Modifier.testTag("toolbar_color_button"),
-                ) {
+                IconButton(onClick = onOpenColors, modifier = Modifier.testTag("toolbar_color_button")) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(Icons.Outlined.FormatColorText, contentDescription = "اللون والتظليل", modifier = Modifier.size(20.dp))
                         Box(
@@ -1556,9 +2054,13 @@ private fun EditorFormattingToolbar(
                     }
                 }
 
+                IconButton(onClick = onOpenLink, modifier = Modifier.testTag("toolbar_link_button")) {
+                    Icon(Icons.Outlined.Link, contentDescription = "إضافة رابط")
+                }
+                ToolbarToggleIcon(hasCopiedStyle, onCopyOrApplyStyle, Icons.Outlined.FormatPaint, "نسخ التنسيق", "toolbar_format_painter")
+
                 VerticalDivider(modifier = Modifier.height(26.dp).padding(horizontal = 2.dp))
 
-                // Font Selector Pill showing live font preview
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = MaterialTheme.colorScheme.surfaceContainer,
@@ -1569,10 +2071,7 @@ private fun EditorFormattingToolbar(
                         .clickable(onClick = onOpenFontPicker)
                         .testTag("toolbar_font_picker_button"),
                 ) {
-                    Box(
-                        modifier = Modifier.padding(horizontal = 12.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
+                    Box(modifier = Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
                         Text(
                             text = activeFontName.take(14),
                             style = MaterialTheme.typography.labelLarge.copy(fontFamily = activeFontFamily),
@@ -1585,11 +2084,7 @@ private fun EditorFormattingToolbar(
                 IconButton(onClick = onDecreaseSize, modifier = Modifier.testTag("toolbar_font_minus")) {
                     Text("−", style = MaterialTheme.typography.titleLarge)
                 }
-                Text(
-                    text = "${activeSizePt.roundToInt()}",
-                    style = MaterialTheme.typography.labelLarge,
-                    modifier = Modifier.padding(horizontal = 2.dp),
-                )
+                Text("${activeSizePt.roundToInt()}", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = 2.dp))
                 IconButton(onClick = onIncreaseSize, modifier = Modifier.testTag("toolbar_font_plus")) {
                     Text("+", style = MaterialTheme.typography.titleLarge)
                 }
@@ -1615,6 +2110,7 @@ private fun EditorFormattingToolbar(
 
                 ToolbarToggleIcon(listType == ListType.BULLET, onToggleBullet, Icons.AutoMirrored.Outlined.FormatListBulleted, "قائمة نقطية", "toolbar_bullet")
                 ToolbarToggleIcon(listType == ListType.NUMBERED, onToggleNumbered, Icons.Outlined.FormatListNumbered, "قائمة مرقمة", "toolbar_numbered")
+                ToolbarToggleIcon(listType == ListType.CHECKLIST, onToggleChecklist, Icons.Outlined.CheckBox, "قائمة مهام", "toolbar_checklist")
 
                 IconButton(onClick = onDecreaseIndent, modifier = Modifier.testTag("toolbar_indent_decrease")) {
                     Icon(Icons.AutoMirrored.Outlined.FormatIndentDecrease, contentDescription = "تقليل الإزاحة")
@@ -1622,11 +2118,9 @@ private fun EditorFormattingToolbar(
                 IconButton(onClick = onIncreaseIndent, modifier = Modifier.testTag("toolbar_indent_increase")) {
                     Icon(Icons.AutoMirrored.Outlined.FormatIndentIncrease, contentDescription = "زيادة الإزاحة")
                 }
-
                 IconButton(onClick = onClearFormatting, modifier = Modifier.testTag("toolbar_clear_format")) {
                     Icon(Icons.Outlined.FormatClear, contentDescription = "مسح التنسيق")
                 }
-
                 IconButton(onClick = onOpenFormatSheet, modifier = Modifier.testTag("toolbar_more_format")) {
                     Icon(Icons.Outlined.Tune, contentDescription = "خيارات تنسيق إضافية")
                 }
@@ -1648,9 +2142,7 @@ private fun ToolbarToggleIcon(
         modifier = Modifier
             .testTag(tag)
             .clip(CircleShape)
-            .background(
-                if (active) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
-            ),
+            .background(if (active) MaterialTheme.colorScheme.primaryContainer else Color.Transparent),
     ) {
         Icon(
             icon,

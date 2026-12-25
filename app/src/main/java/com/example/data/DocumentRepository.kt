@@ -24,14 +24,30 @@ class DocumentRepository(
     private val docsDir: File = File(context.filesDir, "documents").apply { mkdirs() }
     val exportsDir: File = File(context.cacheDir, "exports").apply { mkdirs() }
 
+    private val prefs = context.getSharedPreferences("warraq_prefs", Context.MODE_PRIVATE)
+
     val allDocuments: Flow<List<DocumentEntity>> = dao.getAllDocuments()
+
+    suspend fun seedSampleDocumentOnce() = withContext(Dispatchers.IO) {
+        if (prefs.getBoolean(KEY_SAMPLE_SEEDED, false)) return@withContext
+        val existingCount = dao.countDocuments()
+        if (existingCount == 0 && dao.getDocumentById(SAMPLE_DOC_ID) == null) {
+            createFromTemplate(
+                template = DocumentTemplate.ARTICLE,
+                defaultFont = "Amiri",
+                fixedId = SAMPLE_DOC_ID,
+            )
+        }
+        prefs.edit().putBoolean(KEY_SAMPLE_SEEDED, true).apply()
+    }
 
     suspend fun createFromTemplate(
         template: DocumentTemplate,
         defaultFont: String = "Cairo",
+        fixedId: String? = null,
     ): Pair<DocumentEntity, DocxDocumentModel> = withContext(Dispatchers.IO) {
         val model = DocxTemplates.create(template, defaultFont)
-        val id = "doc_${UUID.randomUUID().toString().take(8)}"
+        val id = fixedId ?: "doc_${UUID.randomUUID().toString().take(8)}"
         val fonts = fontManager.getAllFontsSnapshot()
         val bytes = DocxExporter.export(
             doc = model,
@@ -44,6 +60,11 @@ class DocumentRepository(
         val entity = model.toEntity(id, file, isImported = false)
         dao.insertOrUpdate(entity)
         entity to model
+    }
+
+    private companion object {
+        const val KEY_SAMPLE_SEEDED = "sample_article_seeded_v1"
+        const val SAMPLE_DOC_ID = "doc_sample_article"
     }
 
     suspend fun importDocxFromUri(uri: Uri): Result<Pair<DocumentEntity, DocxDocumentModel>> =

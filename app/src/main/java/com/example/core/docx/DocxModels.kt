@@ -28,6 +28,7 @@ enum class ListType {
     NONE,
     BULLET,
     NUMBERED,
+    CHECKLIST,
 }
 
 enum class PageSizePreset(val labelAr: String, val widthTwips: Int, val heightTwips: Int) {
@@ -45,6 +46,10 @@ data class PageSetup(
     val marginLeftTwips: Int = 1134,   // ~2.0 cm
     val marginRightTwips: Int = 1134,  // ~2.0 cm
     val rtlSection: Boolean = true,
+    val headerText: String = "",
+    val footerText: String = "",
+    val showPageNumbers: Boolean = true,
+    val pageColorHex: String = "FFFFFF",
 ) {
     val effectiveWidthPt: Float
         get() = (if (isLandscape) maxOf(widthTwips, heightTwips) else minOf(widthTwips, heightTwips)) / 20f
@@ -81,6 +86,7 @@ data class TextRun(
     val highlightColorHex: String? = null,    // RRGGBB or null
     val isSubscript: Boolean = false,
     val isSuperscript: Boolean = false,
+    val linkUrl: String? = null,
     val hasTabBefore: Boolean = false,
     val hasBreakBefore: Boolean = false,
     val isLineBreakOnly: Boolean = false,
@@ -102,6 +108,7 @@ sealed class DocBlock {
         val isRtl: Boolean = true,
         val listType: ListType = ListType.NONE,
         val listLevel: Int = 0,
+        val isChecked: Boolean = false,
         val lineSpacingMultiplier: Float = 1.35f,
         val spaceBeforePt: Float = 0f,
         val spaceAfterPt: Float = 6f,
@@ -157,6 +164,14 @@ data class TableCell(
     val plainText: String get() = paragraphs.joinToString("\n") { it.plainText }
 }
 
+data class DocumentComment(
+    val id: String = UUID.randomUUID().toString(),
+    val quoteSnippet: String = "",
+    val text: String,
+    val createdAt: Long = System.currentTimeMillis(),
+    val isResolved: Boolean = false,
+)
+
 data class DocxDocumentModel(
     val title: String,
     val blocks: List<DocBlock>,
@@ -168,6 +183,7 @@ data class DocxDocumentModel(
     /** Preserves raw w:sectPr inner attributes/children like headerReference & footerReference. */
     val preservedSectPrExtraXml: String? = null,
     val lastKnownDefaultFont: String = "Cairo",
+    val comments: List<DocumentComment> = emptyList(),
 ) {
     val wordCount: Int
         get() = blocks.sumOf { block ->

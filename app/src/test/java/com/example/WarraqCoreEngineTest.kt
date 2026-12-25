@@ -1,6 +1,7 @@
 package com.example
 
 import com.example.core.docx.DocBlock
+import com.example.core.docx.DocumentPaginator
 import com.example.core.docx.DocumentSegment
 import com.example.core.docx.DocxDocumentModel
 import com.example.core.docx.DocxExporter
@@ -8,6 +9,7 @@ import com.example.core.docx.DocxParser
 import com.example.core.docx.DocxTemplates
 import com.example.core.docx.DocumentTemplate
 import com.example.core.docx.ListType
+import com.example.core.docx.PageSetup
 import com.example.core.docx.ParagraphAlignment
 import com.example.core.docx.ParagraphStyle
 import com.example.core.docx.TableCell
@@ -324,6 +326,79 @@ class WarraqCoreEngineTest {
         assertTrue(cf.paragraphs[0].runs.any { it.isUnderline })
         assertTrue(cf.paragraphs[1].runs.any { it.isUnderline })
         assertTrue(cf.paragraphs[1].runs.any { !it.isUnderline })
+    }
+
+    @Test
+    fun documentPaginatorSplitsPagesByHeightPageBreakAndTracksListNumbers() {
+        val longLine = "هذه فقرة عربية طويلة لاختبار تقسيم الصفحات تلقائياً حسب حجم الورقة والهوامش في وضع تخطيط الطباعة. ".repeat(4)
+        val blocks = buildList {
+            repeat(12) { idx ->
+                add(
+                    DocBlock.Paragraph(
+                        id = "p_$idx",
+                        listType = ListType.NUMBERED,
+                        runs = listOf(TextRun(text = longLine, fontFamily = "Cairo", fontSizePt = 14f)),
+                        spaceAfterPt = 10f,
+                    )
+                )
+            }
+            add(DocBlock.PageBreak(id = "pb_1"))
+            add(
+                DocBlock.Paragraph(
+                    id = "p_after_break",
+                    runs = listOf(TextRun(text = "صفحة جديدة بعد الفاصل", fontFamily = "Cairo", fontSizePt = 14f)),
+                )
+            )
+        }
+        val doc = DocxDocumentModel(
+            title = "Paginated",
+            pageSetup = PageSetup(),
+            blocks = blocks,
+        )
+
+        val pages = DocumentPaginator.paginate(doc)
+        assertTrue("Expected at least 3 pages including explicit break, got ${pages.size}", pages.size >= 3)
+        assertTrue(pages.all { it.totalPages == pages.size })
+        assertEquals(1, pages.first().pageNumber)
+        assertEquals(pages.size, pages.last().pageNumber)
+
+        val lastPageText = pages.last().segments
+            .filterIsInstance<DocumentSegment.TextFlow>()
+            .joinToString("\n") { it.combinedText }
+        assertTrue(lastPageText.contains("صفحة جديدة بعد الفاصل"))
+
+        val listOffsets = pages.first().listNumberOffsetByBlockId
+        assertEquals(1, listOffsets["p_0"])
+        assertEquals(12, listOffsets["p_11"])
+    }
+
+    @Test
+    fun unifiedEngineChunksLargeDocumentsAndFindsMatchesWithCaseSensitivity() {
+        val manyParagraphs = List(45) { idx ->
+            DocBlock.Paragraph(
+                id = "blk_$idx",
+                runs = listOf(
+                    TextRun(
+                        text = if (idx % 2 == 0) "Hello Warraq $idx" else "hello warraq $idx",
+                        fontFamily = "Cairo",
+                    )
+                ),
+            )
+        }
+
+        val segments = UnifiedDocumentEngine.segmentize(
+            blocks = manyParagraphs,
+            maxParagraphsPerFlow = 18,
+            maxCharsPerFlow = 2400,
+        )
+        assertEquals(3, segments.size)
+        val flows = segments.filterIsInstance<DocumentSegment.TextFlow>()
+        assertEquals(45, flows.sumOf { it.paragraphs.size })
+
+        val caseInsensitive = UnifiedDocumentEngine.findAllMatches(manyParagraphs, "Hello", matchCase = false)
+        val caseSensitive = UnifiedDocumentEngine.findAllMatches(manyParagraphs, "Hello", matchCase = true)
+        assertEquals(45, caseInsensitive.size)
+        assertEquals(23, caseSensitive.size)
     }
 
     private fun deflateZlib(data: ByteArray): ByteArray {

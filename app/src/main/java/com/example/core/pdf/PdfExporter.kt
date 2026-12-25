@@ -87,7 +87,8 @@ object PdfExporter {
             PdfDocument.PageInfo.Builder(pageWidthPt, pageHeightPt, pageNumber).create()
         )
         var canvas = currentPage.canvas
-        canvas.drawColor(Color.WHITE)
+        val pageTintColor = parseHexColor(ps.pageColorHex, Color.WHITE)
+        canvas.drawColor(pageTintColor)
         var cursorY = marginTop
 
         val pageNumPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -96,23 +97,43 @@ object PdfExporter {
             typeface = fontManager.getTypeface(doc.lastKnownDefaultFont, availableFonts)
             textAlign = Paint.Align.CENTER
         }
+        val headerFooterPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = 9f
+            color = Color.parseColor("#6B767B")
+            typeface = fontManager.getTypeface(doc.lastKnownDefaultFont, availableFonts)
+            textAlign = if (ps.rtlSection) Paint.Align.RIGHT else Paint.Align.LEFT
+        }
+
+        fun drawHeaderOnCurrentPage() {
+            if (ps.headerText.isNotBlank()) {
+                val x = if (ps.rtlSection) pageWidthPt - marginRight else marginLeft
+                canvas.drawText(ps.headerText, x, (marginTop * 0.58f).coerceAtLeast(14f), headerFooterPaint)
+            }
+        }
+
+        fun drawFooterOnCurrentPage() {
+            val footerY = pageHeightPt - (marginBottom * 0.42f)
+            if (ps.footerText.isNotBlank()) {
+                val x = if (ps.rtlSection) pageWidthPt - marginRight else marginLeft
+                canvas.drawText(ps.footerText, x, footerY, headerFooterPaint)
+            }
+            if (options.includePageNumbers && ps.showPageNumbers) {
+                canvas.drawText("$pageNumber", pageWidthPt / 2f, footerY, pageNumPaint)
+            }
+        }
+
+        drawHeaderOnCurrentPage()
 
         fun finishCurrentPageAndStartNew() {
-            if (options.includePageNumbers) {
-                canvas.drawText(
-                    "$pageNumber",
-                    pageWidthPt / 2f,
-                    pageHeightPt - (marginBottom * 0.42f),
-                    pageNumPaint,
-                )
-            }
+            drawFooterOnCurrentPage()
             pdf.finishPage(currentPage)
             pageNumber++
             currentPage = pdf.startPage(
                 PdfDocument.PageInfo.Builder(pageWidthPt, pageHeightPt, pageNumber).create()
             )
             canvas = currentPage.canvas
-            canvas.drawColor(Color.WHITE)
+            canvas.drawColor(pageTintColor)
+            drawHeaderOnCurrentPage()
             cursorY = marginTop
         }
 
@@ -162,6 +183,7 @@ object PdfExporter {
                     val listPrefix = when (block.listType) {
                         ListType.BULLET -> "•  "
                         ListType.NUMBERED -> "$listCounter.  "
+                        ListType.CHECKLIST -> if (block.isChecked) "☑  " else "☐  "
                         ListType.NONE -> ""
                     }
                     val hasVisibleText = textRuns.any { it.text.isNotEmpty() } || listPrefix.isNotEmpty()
@@ -201,7 +223,10 @@ object PdfExporter {
                                 start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
                             )
                             ssb.setSpan(
-                                ForegroundColorSpan(parseHexColor(run.textColorHex, Color.BLACK)),
+                                ForegroundColorSpan(
+                                    if (!run.linkUrl.isNullOrBlank()) Color.parseColor("#1B4D5C")
+                                    else parseHexColor(run.textColorHex, Color.BLACK)
+                                ),
                                 start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
                             )
                             run.highlightColorHex?.let { hl ->
@@ -210,10 +235,10 @@ object PdfExporter {
                                     start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
                                 )
                             }
-                            if (run.isUnderline) {
+                            if (run.isUnderline || !run.linkUrl.isNullOrBlank()) {
                                 ssb.setSpan(UnderlineSpan(), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                             }
-                            if (run.isStrikethrough) {
+                            if (run.isStrikethrough || (block.listType == ListType.CHECKLIST && block.isChecked)) {
                                 ssb.setSpan(StrikethroughSpan(), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                             }
                             if (run.isSubscript) {
@@ -418,14 +443,7 @@ object PdfExporter {
             }
         }
 
-        if (options.includePageNumbers) {
-            canvas.drawText(
-                "$pageNumber",
-                pageWidthPt / 2f,
-                pageHeightPt - (marginBottom * 0.42f),
-                pageNumPaint,
-            )
-        }
+        drawFooterOnCurrentPage()
         pdf.finishPage(currentPage)
 
         val out = ByteArrayOutputStream()

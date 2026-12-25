@@ -8,6 +8,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.WarraqApp
 import com.example.core.docx.DocBlock
+import com.example.core.docx.DocumentComment
+import com.example.core.docx.DocumentPaginator
 import com.example.core.docx.DocumentSegment
 import com.example.core.docx.DocumentTemplate
 import com.example.core.docx.DocxDocumentModel
@@ -15,16 +17,21 @@ import com.example.core.docx.DocxExporter
 import com.example.core.docx.ListType
 import com.example.core.docx.OutlineEntry
 import com.example.core.docx.PageSetup
+import com.example.core.docx.PaginatedPage
 import com.example.core.docx.ParagraphAlignment
 import com.example.core.docx.ParagraphStyle
 import com.example.core.docx.TableCell
 import com.example.core.docx.TableRow
 import com.example.core.docx.TextRun
 import com.example.core.docx.UnifiedDocumentEngine
+import com.example.core.docx.textOnly
+import com.example.core.docx.textRunsOnly
 import com.example.core.font.ResolvedFont
 import com.example.core.pdf.PdfExporter
 import com.example.data.DocumentEntity
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -34,12 +41,19 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
 import java.util.UUID
 
 sealed interface AppScreen {
     data object Library : AppScreen
     data object Fonts : AppScreen
     data class Editor(val docId: String) : AppScreen
+}
+
+enum class TextCaseMode {
+    UPPER,
+    LOWER,
+    TITLE,
 }
 
 data class ActiveCellRef(
@@ -55,9 +69,21 @@ data class ExportResult(
     val isPdf: Boolean,
 )
 
+/**
+ * Heavy derived snapshots (segments, paginated pages, outline, stats, search hits) are cached directly
+ * inside [EditorUiState] and computed asynchronously for large documents so typing and scrolling in
+ * LazyColumn remain silky smooth at 60/120 fps.
+ */
 data class EditorUiState(
     val docId: String = "",
     val document: DocxDocumentModel? = null,
+    val segments: List<DocumentSegment> = emptyList(),
+    val pages: List<PaginatedPage> = emptyList(),
+    val outlineEntries: List<OutlineEntry> = emptyList(),
+    val wordCount: Int = 0,
+    val characterCount: Int = 0,
+    val paragraphCount: Int = 0,
+    val usedFonts: Set<String> = emptySet(),
     val activeFlowKey: String? = null,
     val activeSelection: TextRange = TextRange.Zero,
     val activeCell: ActiveCellRef? = null,
@@ -68,48 +94,21 @@ data class EditorUiState(
     val isSaving: Boolean = false,
     val hasUnsavedChanges: Boolean = false,
     val lastSavedTimestamp: Long = 0L,
-    val pageViewMode: Boolean = true, // Print Layout (A4 paper) vs Mobile Continuous Flow
+    val pageViewMode: Boolean = true, // TRUE = Google Docs Paginated Print Layout; FALSE = Mobile Flow
+    val zoomScale: Float = 1.0f,
+    val copiedStyle: TextRun? = null, // Format Painter clipboard
     val showFindReplace: Boolean = false,
     val findQuery: String = "",
     val replaceQuery: String = "",
+    val findMatchCase: Boolean = false,
+    val findMatches: List<UnifiedDocumentEngine.FindMatchRef> = emptyList(),
+    val activeFindMatchIndex: Int = 0,
+    val pendingScrollItemIndex: Int? = null,
     val isExporting: Boolean = false,
     val pdfPreviewBytes: ByteArray? = null,
 ) {
-    val segments: List<DocumentSegment>
-        get() = document?.let { UnifiedDocumentEngine.segmentize(it.blocks) }.orEmpty()
-
-    val outlineEntries: List<OutlineEntry>
-        get() = document?.let { UnifiedDocumentEngine.extractOutline(it.blocks) }.orEmpty()
-
-    val findMatchCount: Int
-        get() {
-            val q = findQuery
-            val doc = document ?: return 0
-            if (q.isEmpty()) return 0
-            var count = 0
-            doc.blocks.forEach { block ->
-                when (block) {
-                    is DocBlock.Paragraph -> count += countOccurrences(block.plainText, q)
-                    is DocBlock.Table -> block.rows.forEach { r ->
-                        r.cells.forEach { c -> count += countOccurrences(c.plainText, q) }
-                    }
-                    is DocBlock.PageBreak -> {}
-                }
-            }
-            return count
-        }
-
-    private fun countOccurrences(haystack: String, needle: String): Int {
-        var idx = 0
-        var c = 0
-        while (true) {
-            val found = haystack.indexOf(needle, idx, ignoreCase = false)
-            if (found < 0) break
-            c++
-            idx = found + needle.length
-        }
-        return c
-    }
+    val findMatchCount: Int get() = findMatches.size
+    val totalPages: Int get() = pages.size.coerceAtLeast(1)
 }
 
 class WarraqViewModel(application: Application) : AndroidViewModel(application) {
@@ -149,20 +148,14 @@ class WarraqViewModel(application: Application) : AndroidViewModel(application) 
 
     private val undoStack = ArrayDeque<DocxDocumentModel>()
     private val redoStack = ArrayDeque<DocxDocumentModel>()
-    private val maxHistory = 40
-
-    private var seededSampleDoc = false
+    private val maxHistory = 30
+    private var lastTypingUndoTime = 0L
+    private var recomputeJob: Job? = null
+    private var autoSaveJob: Job? = null
 
     init {
         viewModelScope.launch {
-            allDocuments.collect { docs ->
-                if (!seededSampleDoc && docs.isEmpty()) {
-                    seededSampleDoc = true
-                    documentRepo.createFromTemplate(DocumentTemplate.ARTICLE, defaultFont = "Amiri")
-                } else {
-                    seededSampleDoc = true
-                }
-            }
+            documentRepo.seedSampleDocumentOnce()
         }
     }
 
@@ -197,6 +190,10 @@ class WarraqViewModel(application: Application) : AndroidViewModel(application) 
         _snackbarMessage.value = msg
     }
 
+    fun consumeScrollRequest() {
+        _editorState.update { it.copy(pendingScrollItemIndex = null) }
+    }
+
     // ---- Font Studio ----
 
     fun importFont(uri: Uri) {
@@ -229,8 +226,8 @@ class WarraqViewModel(application: Application) : AndroidViewModel(application) 
             _isBusy.value = true
             val preferredFont = allFonts.value.firstOrNull { !it.isBuiltIn }?.familyName ?: "Cairo"
             val (entity, model) = documentRepo.createFromTemplate(template, preferredFont)
-            _isBusy.value = false
             openEditorWithModel(entity.id, model, startInEditMode = true)
+            _isBusy.value = false
         }
     }
 
@@ -238,12 +235,12 @@ class WarraqViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             _isBusy.value = true
             val result = documentRepo.importDocxFromUri(uri)
-            _isBusy.value = false
             result.onSuccess { (entity, model) ->
-                // Open imported DOCX smoothly in Read/Print layout mode like Google Docs (tap pencil or text to edit)
                 openEditorWithModel(entity.id, model, startInEditMode = false)
+                _isBusy.value = false
                 _snackbarMessage.value = "تم فتح المستند: ${entity.title}"
             }.onFailure { err ->
+                _isBusy.value = false
                 _errorDialogMessage.value = err.message
                     ?: "تعذّر قراءة ملف DOCX المحدد. تأكد أنه ملف DOCX غير محمي بكلمة مرور وغير تالف."
             }
@@ -254,10 +251,11 @@ class WarraqViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             _isBusy.value = true
             val result = documentRepo.openDocument(entity)
-            _isBusy.value = false
             result.onSuccess { model ->
                 openEditorWithModel(entity.id, model, startInEditMode = false)
+                _isBusy.value = false
             }.onFailure { err ->
+                _isBusy.value = false
                 _errorDialogMessage.value = err.message ?: "تعذّر فتح المستند."
             }
         }
@@ -280,19 +278,31 @@ class WarraqViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun openEditorWithModel(
+    private suspend fun openEditorWithModel(
         docId: String,
         model: DocxDocumentModel,
         startInEditMode: Boolean,
     ) {
         undoStack.clear()
         redoStack.clear()
-        val firstFlow = UnifiedDocumentEngine.segmentize(model.blocks)
-            .filterIsInstance<DocumentSegment.TextFlow>()
-            .firstOrNull()
+        lastTypingUndoTime = 0L
+
+        // Compute derived segments, pagination, outline, and stats off the main thread!
+        val derived = withContext(Dispatchers.Default) {
+            computeDerivedState(model, findQuery = "", matchCase = false)
+        }
+        val firstFlow = derived.segments.filterIsInstance<DocumentSegment.TextFlow>().firstOrNull()
+
         _editorState.value = EditorUiState(
             docId = docId,
             document = model,
+            segments = derived.segments,
+            pages = derived.pages,
+            outlineEntries = derived.outline,
+            wordCount = derived.wordCount,
+            characterCount = derived.charCount,
+            paragraphCount = derived.paraCount,
+            usedFonts = derived.usedFonts,
             activeFlowKey = firstFlow?.key,
             activeSelection = TextRange.Zero,
             activeCell = null,
@@ -302,8 +312,99 @@ class WarraqViewModel(application: Application) : AndroidViewModel(application) 
             canRedo = false,
             hasUnsavedChanges = false,
             lastSavedTimestamp = System.currentTimeMillis(),
+            zoomScale = 1.0f,
+            copiedStyle = null,
         )
         _currentScreen.value = AppScreen.Editor(docId)
+    }
+
+    private data class DerivedDocSnapshot(
+        val segments: List<DocumentSegment>,
+        val pages: List<PaginatedPage>,
+        val outline: List<OutlineEntry>,
+        val wordCount: Int,
+        val charCount: Int,
+        val paraCount: Int,
+        val usedFonts: Set<String>,
+        val findMatches: List<UnifiedDocumentEngine.FindMatchRef>,
+    )
+
+    private fun computeDerivedState(
+        doc: DocxDocumentModel,
+        findQuery: String,
+        matchCase: Boolean,
+    ): DerivedDocSnapshot {
+        val segs = UnifiedDocumentEngine.segmentize(doc.blocks)
+        val pages = DocumentPaginator.paginate(doc)
+        val outline = UnifiedDocumentEngine.extractOutline(doc.blocks)
+        val matches = UnifiedDocumentEngine.findAllMatches(doc.blocks, findQuery, matchCase)
+        return DerivedDocSnapshot(
+            segments = segs,
+            pages = pages,
+            outline = outline,
+            wordCount = doc.wordCount,
+            charCount = doc.characterCount,
+            paraCount = doc.paragraphCount,
+            usedFonts = doc.usedFonts,
+            findMatches = matches,
+        )
+    }
+
+    private fun scheduleDerivedRecompute(
+        doc: DocxDocumentModel,
+        forceSync: Boolean = false,
+    ) {
+        val st = _editorState.value
+        val q = st.findQuery
+        val mc = st.findMatchCase
+
+        if (forceSync || doc.blocks.size <= 45) {
+            val d = computeDerivedState(doc, q, mc)
+            _editorState.update { cur ->
+                if (cur.document !== doc) cur
+                else cur.copy(
+                    segments = d.segments,
+                    pages = d.pages,
+                    outlineEntries = d.outline,
+                    wordCount = d.wordCount,
+                    characterCount = d.charCount,
+                    paragraphCount = d.paraCount,
+                    usedFonts = d.usedFonts,
+                    findMatches = d.findMatches,
+                    activeFindMatchIndex = cur.activeFindMatchIndex.coerceIn(0, (d.findMatches.size - 1).coerceAtLeast(0)),
+                )
+            }
+            return
+        }
+
+        // Large document: offload pagination/outline/wordcount/search to Default dispatcher!
+        recomputeJob?.cancel()
+        recomputeJob = viewModelScope.launch(Dispatchers.Default) {
+            delay(140)
+            val d = computeDerivedState(doc, q, mc)
+            _editorState.update { cur ->
+                if (cur.document !== doc) cur
+                else cur.copy(
+                    segments = d.segments,
+                    pages = d.pages,
+                    outlineEntries = d.outline,
+                    wordCount = d.wordCount,
+                    characterCount = d.charCount,
+                    paragraphCount = d.paraCount,
+                    usedFonts = d.usedFonts,
+                    findMatches = d.findMatches,
+                    activeFindMatchIndex = cur.activeFindMatchIndex.coerceIn(0, (d.findMatches.size - 1).coerceAtLeast(0)),
+                )
+            }
+        }
+    }
+
+    private fun scheduleAutoSave() {
+        autoSaveJob?.cancel()
+        autoSaveJob = viewModelScope.launch {
+            delay(3200)
+            saveCurrentDocumentQuietly()
+        }
     }
 
     // ---- Editor Mode & History ----
@@ -312,17 +413,27 @@ class WarraqViewModel(application: Application) : AndroidViewModel(application) 
         _editorState.update { it.copy(isEditMode = enabled) }
     }
 
+    fun setZoomScale(scale: Float) {
+        _editorState.update { it.copy(zoomScale = scale.coerceIn(0.75f, 1.5f)) }
+    }
+
+    private fun pushUndo(snapshot: DocxDocumentModel) {
+        undoStack.addLast(snapshot)
+        if (undoStack.size > maxHistory) undoStack.removeFirst()
+        redoStack.clear()
+    }
+
     private fun mutateDocument(
         recordUndo: Boolean = true,
+        forceSyncDerived: Boolean = false,
         transform: (DocxDocumentModel) -> DocxDocumentModel,
     ) {
         val current = _editorState.value.document ?: return
         val updated = transform(current)
         if (updated === current) return
         if (recordUndo) {
-            undoStack.addLast(current)
-            if (undoStack.size > maxHistory) undoStack.removeFirst()
-            redoStack.clear()
+            lastTypingUndoTime = 0L
+            pushUndo(current)
         }
         _editorState.update {
             it.copy(
@@ -333,12 +444,15 @@ class WarraqViewModel(application: Application) : AndroidViewModel(application) 
                 pdfPreviewBytes = null,
             )
         }
+        scheduleDerivedRecompute(updated, forceSync = forceSyncDerived)
+        scheduleAutoSave()
     }
 
     fun undo() {
         val prev = undoStack.removeLastOrNull() ?: return
         val current = _editorState.value.document
         if (current != null) redoStack.addLast(current)
+        lastTypingUndoTime = 0L
         _editorState.update {
             it.copy(
                 document = prev,
@@ -348,12 +462,15 @@ class WarraqViewModel(application: Application) : AndroidViewModel(application) 
                 pdfPreviewBytes = null,
             )
         }
+        scheduleDerivedRecompute(prev, forceSync = prev.blocks.size <= 60)
+        scheduleAutoSave()
     }
 
     fun redo() {
         val next = redoStack.removeLastOrNull() ?: return
         val current = _editorState.value.document
         if (current != null) undoStack.addLast(current)
+        lastTypingUndoTime = 0L
         _editorState.update {
             it.copy(
                 document = next,
@@ -363,11 +480,14 @@ class WarraqViewModel(application: Application) : AndroidViewModel(application) 
                 pdfPreviewBytes = null,
             )
         }
+        scheduleDerivedRecompute(next, forceSync = next.blocks.size <= 60)
+        scheduleAutoSave()
     }
 
     fun saveCurrentDocument(embedFonts: Boolean = true) {
         val st = _editorState.value
         val doc = st.document ?: return
+        autoSaveJob?.cancel()
         viewModelScope.launch {
             _editorState.update { it.copy(isSaving = true) }
             val result = documentRepo.saveDocument(st.docId, doc, embedFonts)
@@ -393,7 +513,9 @@ class WarraqViewModel(application: Application) : AndroidViewModel(application) 
         if (!st.hasUnsavedChanges) return
         viewModelScope.launch {
             documentRepo.saveDocument(st.docId, doc, embedFonts = true)
-            _editorState.update { it.copy(hasUnsavedChanges = false) }
+            _editorState.update {
+                it.copy(hasUnsavedChanges = false, lastSavedTimestamp = System.currentTimeMillis())
+            }
         }
     }
 
@@ -429,31 +551,167 @@ class WarraqViewModel(application: Application) : AndroidViewModel(application) 
         _editorState.update { it.copy(pageViewMode = !it.pageViewMode) }
     }
 
+    // ---- Find & Replace with Next / Prev / Match Case ----
+
     fun toggleFindReplace() {
-        _editorState.update { it.copy(showFindReplace = !it.showFindReplace) }
+        _editorState.update {
+            val next = !it.showFindReplace
+            it.copy(showFindReplace = next)
+        }
     }
 
     fun setFindQuery(q: String) {
-        _editorState.update { it.copy(findQuery = q) }
+        val st = _editorState.value
+        val doc = st.document ?: run {
+            _editorState.update { it.copy(findQuery = q, findMatches = emptyList(), activeFindMatchIndex = 0) }
+            return
+        }
+        val matches = UnifiedDocumentEngine.findAllMatches(doc.blocks, q, st.findMatchCase)
+        _editorState.update {
+            it.copy(
+                findQuery = q,
+                findMatches = matches,
+                activeFindMatchIndex = 0,
+                pendingScrollItemIndex = scrollItemIndexForBlock(matches.firstOrNull()?.blockIndex, it),
+            )
+        }
+    }
+
+    fun setFindMatchCase(enabled: Boolean) {
+        val st = _editorState.value
+        val doc = st.document ?: return
+        val matches = UnifiedDocumentEngine.findAllMatches(doc.blocks, st.findQuery, enabled)
+        _editorState.update {
+            it.copy(
+                findMatchCase = enabled,
+                findMatches = matches,
+                activeFindMatchIndex = 0,
+                pendingScrollItemIndex = scrollItemIndexForBlock(matches.firstOrNull()?.blockIndex, it),
+            )
+        }
+    }
+
+    fun nextFindMatch() {
+        val st = _editorState.value
+        if (st.findMatches.isEmpty()) return
+        val nextIdx = (st.activeFindMatchIndex + 1) % st.findMatches.size
+        val match = st.findMatches[nextIdx]
+        _editorState.update {
+            it.copy(
+                activeFindMatchIndex = nextIdx,
+                pendingScrollItemIndex = scrollItemIndexForBlock(match.blockIndex, it),
+            )
+        }
+    }
+
+    fun prevFindMatch() {
+        val st = _editorState.value
+        if (st.findMatches.isEmpty()) return
+        val prevIdx = if (st.activeFindMatchIndex <= 0) st.findMatches.lastIndex else st.activeFindMatchIndex - 1
+        val match = st.findMatches[prevIdx]
+        _editorState.update {
+            it.copy(
+                activeFindMatchIndex = prevIdx,
+                pendingScrollItemIndex = scrollItemIndexForBlock(match.blockIndex, it),
+            )
+        }
     }
 
     fun setReplaceQuery(q: String) {
         _editorState.update { it.copy(replaceQuery = q) }
     }
 
+    fun replaceCurrentMatch() {
+        val st = _editorState.value
+        val match = st.findMatches.getOrNull(st.activeFindMatchIndex) ?: return
+        val find = st.findQuery
+        val repl = st.replaceQuery
+        if (find.isEmpty()) return
+
+        mutateDocument(forceSyncDerived = true) { doc ->
+            val list = doc.blocks.toMutableList()
+            val block = list.getOrNull(match.blockIndex) ?: return@mutateDocument doc
+            when (block) {
+                is DocBlock.Paragraph -> {
+                    val replaced = replaceOneSliceInRuns(block.runs, match.startOffset, match.endOffset, repl)
+                    list[match.blockIndex] = block.copy(runs = replaced)
+                }
+                is DocBlock.Table -> {
+                    if (match.isTableCell) {
+                        val updatedRows = block.rows.mapIndexed { rIdx, row ->
+                            if (rIdx != match.rowIndex) row
+                            else row.copy(
+                                cells = row.cells.mapIndexed { cIdx, cell ->
+                                    if (cIdx != match.colIndex) cell
+                                    else {
+                                        val p = cell.paragraphs.firstOrNull() ?: return@mapIndexed cell
+                                        val newRuns = replaceOneSliceInRuns(p.runs, match.startOffset, match.endOffset, repl)
+                                        cell.copy(paragraphs = listOf(p.copy(runs = newRuns)) + cell.paragraphs.drop(1))
+                                    }
+                                }
+                            )
+                        }
+                        list[match.blockIndex] = block.copy(rows = updatedRows)
+                    }
+                }
+                is DocBlock.PageBreak -> {}
+            }
+            doc.copy(blocks = list)
+        }
+    }
+
+    private fun replaceOneSliceInRuns(
+        runs: List<TextRun>,
+        startOffset: Int,
+        endOffset: Int,
+        replacement: String,
+    ): List<TextRun> {
+        val out = mutableListOf<TextRun>()
+        var cursor = 0
+        var inserted = false
+        for (run in runs) {
+            if (run.embeddedImagePath != null || run.isPageBreak) {
+                out.add(run)
+                continue
+            }
+            val rStart = cursor
+            val rEnd = cursor + run.text.length
+            cursor = rEnd
+            if (rEnd <= startOffset || rStart >= endOffset) {
+                out.add(run)
+            } else {
+                val ls = (startOffset - rStart).coerceIn(0, run.text.length)
+                val le = (endOffset - rStart).coerceIn(0, run.text.length)
+                val prefix = run.text.substring(0, ls)
+                val suffix = run.text.substring(le)
+                val mid = if (!inserted) {
+                    inserted = true
+                    replacement
+                } else ""
+                val merged = prefix + mid + suffix
+                if (merged.isNotEmpty() || runs.size == 1) {
+                    out.add(run.copy(id = UUID.randomUUID().toString(), text = merged))
+                }
+            }
+        }
+        return out.ifEmpty { runs }
+    }
+
     fun replaceAllMatches() {
         val find = _editorState.value.findQuery
         val repl = _editorState.value.replaceQuery
+        val ignoreCase = !_editorState.value.findMatchCase
         if (find.isEmpty()) return
         var count = 0
-        mutateDocument { doc ->
+        mutateDocument(forceSyncDerived = true) { doc ->
             val newBlocks = doc.blocks.map { block ->
                 when (block) {
                     is DocBlock.Paragraph -> block.copy(
                         runs = block.runs.map { run ->
-                            if (run.text.contains(find)) {
-                                count += run.text.split(find).size - 1
-                                run.copy(text = run.text.replace(find, repl))
+                            val replaced = run.text.replace(find, repl, ignoreCase = ignoreCase)
+                            if (replaced != run.text) {
+                                count += countHits(run.text, find, ignoreCase)
+                                run.copy(text = replaced)
                             } else run
                         }
                     )
@@ -465,9 +723,10 @@ class WarraqViewModel(application: Application) : AndroidViewModel(application) 
                                         paragraphs = cell.paragraphs.map { p ->
                                             p.copy(
                                                 runs = p.runs.map { run ->
-                                                    if (run.text.contains(find)) {
-                                                        count += run.text.split(find).size - 1
-                                                        run.copy(text = run.text.replace(find, repl))
+                                                    val replaced = run.text.replace(find, repl, ignoreCase = ignoreCase)
+                                                    if (replaced != run.text) {
+                                                        count += countHits(run.text, find, ignoreCase)
+                                                        run.copy(text = replaced)
                                                     } else run
                                                 }
                                             )
@@ -485,31 +744,79 @@ class WarraqViewModel(application: Application) : AndroidViewModel(application) 
         _snackbarMessage.value = if (count > 0) "تم استبدال $count موضعاً" else "لم يتم العثور على مطابقات"
     }
 
+    private fun countHits(haystack: String, needle: String, ignoreCase: Boolean): Int {
+        var idx = 0
+        var c = 0
+        while (true) {
+            val found = haystack.indexOf(needle, idx, ignoreCase = ignoreCase)
+            if (found < 0) break
+            c++
+            idx = found + needle.length
+        }
+        return c
+    }
+
+    private fun scrollItemIndexForBlock(blockIndex: Int?, st: EditorUiState): Int? {
+        if (blockIndex == null) return null
+        return if (st.pageViewMode) {
+            st.pages.indexOfFirst { blockIndex in it.blockRange }.takeIf { it >= 0 }
+        } else {
+            st.segments.indexOfFirst { seg ->
+                when (seg) {
+                    is DocumentSegment.TextFlow -> blockIndex in seg.blockIndices
+                    is DocumentSegment.InlineImage -> seg.blockIndex == blockIndex
+                    is DocumentSegment.TableBlock -> seg.blockIndex == blockIndex
+                    is DocumentSegment.PageBreakBlock -> seg.blockIndex == blockIndex
+                }
+            }.takeIf { it >= 0 }
+        }
+    }
+
+    fun jumpToPage(pageNumber: Int) {
+        val st = _editorState.value
+        val targetIdx = (pageNumber - 1).coerceIn(0, (st.pages.size - 1).coerceAtLeast(0))
+        if (!st.pageViewMode) {
+            val firstBlock = st.pages.getOrNull(targetIdx)?.blockRange?.first
+            _editorState.update {
+                it.copy(
+                    pageViewMode = true,
+                    pendingScrollItemIndex = targetIdx.takeIf { _ -> firstBlock != null } ?: targetIdx,
+                )
+            }
+        } else {
+            _editorState.update { it.copy(pendingScrollItemIndex = targetIdx) }
+        }
+    }
+
     fun jumpToOutlineEntry(entry: OutlineEntry) {
+        val st = _editorState.value
+        val blockIdx = st.document?.blocks?.indexOfFirst { it.id == entry.blockId }
+        val scrollIdx = scrollItemIndexForBlock(blockIdx, st)
         _editorState.update {
             it.copy(
                 activeFlowKey = entry.segmentKey,
                 activeSelection = TextRange(entry.charOffsetInSegment),
                 activeCell = null,
-                isEditMode = true,
+                pendingScrollItemIndex = scrollIdx,
             )
         }
     }
 
-    // ---- Continuous Unified Flow Editing ----
+    // ---- Continuous Unified Flow Editing (Coalesced Undo for Zero Lag!) ----
 
     fun updateFlowText(flowKey: String, newText: String, newSelection: TextRange) {
         val st = _editorState.value
         val doc = st.document ?: return
-        val flow = st.segments.filterIsInstance<DocumentSegment.TextFlow>()
-            .firstOrNull { it.key == flowKey } ?: return
+        val flow = findFlowByKey(st, flowKey) ?: return
         val updatedDoc = UnifiedDocumentEngine.applyFlowEdit(doc, flow, newText)
         if (updatedDoc !== doc) {
-            undoStack.addLast(doc)
-            if (undoStack.size > maxHistory) undoStack.removeFirst()
-            redoStack.clear()
+            val now = System.currentTimeMillis()
+            val hasNewlineChange = newText.count { it == '\n' } != flow.combinedText.count { it == '\n' }
+            if (hasNewlineChange || now - lastTypingUndoTime > 650L) {
+                pushUndo(doc)
+                lastTypingUndoTime = now
+            }
         }
-        // Keep activeFlowKey pointing to the flow containing the updated first paragraph
         val newFirstKey = if (flow.blockIndices.isNotEmpty()) {
             val idx = flow.blockIndices.first()
             (updatedDoc.blocks.getOrNull(idx) as? DocBlock.Paragraph)?.let { "flow_${it.id}" } ?: flowKey
@@ -526,39 +833,80 @@ class WarraqViewModel(application: Application) : AndroidViewModel(application) 
                 pdfPreviewBytes = null,
             )
         }
+        scheduleDerivedRecompute(updatedDoc, forceSync = false)
+        scheduleAutoSave()
     }
 
-    fun updateTableCellText(tableId: String, rowIndex: Int, colIndex: Int, newText: String) {
-        mutateDocument { doc ->
+    private fun findFlowByKey(st: EditorUiState, key: String?): DocumentSegment.TextFlow? {
+        if (key == null) return null
+        if (st.pageViewMode) {
+            st.pages.forEach { page ->
+                page.segments.forEach { seg ->
+                    if (seg is DocumentSegment.TextFlow && seg.key == key) return seg
+                }
+            }
+        }
+        return st.segments.filterIsInstance<DocumentSegment.TextFlow>().firstOrNull { it.key == key }
+    }
+
+    fun toggleChecklistItem(blockId: String) {
+        mutateDocument(forceSyncDerived = true) { doc ->
             doc.copy(
                 blocks = doc.blocks.map { block ->
-                    if (block is DocBlock.Table && block.id == tableId) {
-                        block.copy(
-                            rows = block.rows.mapIndexed { rIdx, row ->
-                                if (rIdx != rowIndex) row
-                                else row.copy(
-                                    cells = row.cells.mapIndexed { cIdx, cell ->
-                                        if (cIdx != colIndex) cell
-                                        else {
-                                            val firstP = cell.paragraphs.firstOrNull() ?: DocBlock.Paragraph()
-                                            val baseRun = firstP.runs.firstOrNull() ?: TextRun(fontSizePt = 12f)
-                                            cell.copy(
-                                                paragraphs = listOf(firstP.copy(runs = listOf(baseRun.copy(text = newText))))
-                                            )
-                                        }
-                                    }
-                                )
-                            }
-                        )
+                    if (block is DocBlock.Paragraph && block.id == blockId) {
+                        block.copy(isChecked = !block.isChecked)
                     } else block
                 }
             )
         }
     }
 
+    fun updateTableCellText(tableId: String, rowIndex: Int, colIndex: Int, newText: String) {
+        val current = _editorState.value.document ?: return
+        val updated = current.copy(
+            blocks = current.blocks.map { block ->
+                if (block is DocBlock.Table && block.id == tableId) {
+                    block.copy(
+                        rows = block.rows.mapIndexed { rIdx, row ->
+                            if (rIdx != rowIndex) row
+                            else row.copy(
+                                cells = row.cells.mapIndexed { cIdx, cell ->
+                                    if (cIdx != colIndex) cell
+                                    else {
+                                        val firstP = cell.paragraphs.firstOrNull() ?: DocBlock.Paragraph()
+                                        val baseRun = firstP.runs.firstOrNull() ?: TextRun(fontSizePt = 12f)
+                                        cell.copy(
+                                            paragraphs = listOf(firstP.copy(runs = listOf(baseRun.copy(text = newText))))
+                                        )
+                                    }
+                                }
+                            )
+                        }
+                    )
+                } else block
+            }
+        )
+        val now = System.currentTimeMillis()
+        if (now - lastTypingUndoTime > 650L) {
+            pushUndo(current)
+            lastTypingUndoTime = now
+        }
+        _editorState.update {
+            it.copy(
+                document = updated,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                hasUnsavedChanges = true,
+                pdfPreviewBytes = null,
+            )
+        }
+        scheduleDerivedRecompute(updated, forceSync = false)
+        scheduleAutoSave()
+    }
+
     private fun resolveActiveFlow(st: EditorUiState = _editorState.value): DocumentSegment.TextFlow? {
-        val flows = st.segments.filterIsInstance<DocumentSegment.TextFlow>()
-        return flows.firstOrNull { it.key == st.activeFlowKey } ?: flows.firstOrNull()
+        return findFlowByKey(st, st.activeFlowKey)
+            ?: st.segments.filterIsInstance<DocumentSegment.TextFlow>().firstOrNull()
     }
 
     fun getSelectedParagraph(): DocBlock.Paragraph? {
@@ -574,11 +922,20 @@ class WarraqViewModel(application: Application) : AndroidViewModel(application) 
         return flow.paragraphs.getOrNull(pIdx) ?: flow.paragraphs.firstOrNull()
     }
 
+    fun getSelectedTextSnippet(): String {
+        val st = _editorState.value
+        val flow = resolveActiveFlow(st) ?: return getSelectedParagraph()?.textOnly()?.take(60).orEmpty()
+        val min = st.activeSelection.min.coerceIn(0, flow.combinedText.length)
+        val max = st.activeSelection.max.coerceIn(min, flow.combinedText.length)
+        return if (max > min) flow.combinedText.substring(min, max).take(120)
+        else getSelectedParagraph()?.textOnly()?.take(60).orEmpty()
+    }
+
     private fun applyRunFormat(transform: (TextRun) -> TextRun) {
         val st = _editorState.value
         val activeCell = st.activeCell
         if (activeCell != null) {
-            mutateDocument { doc ->
+            mutateDocument(forceSyncDerived = true) { doc ->
                 doc.copy(
                     blocks = doc.blocks.map { block ->
                         if (block is DocBlock.Table && block.id == activeCell.tableId) {
@@ -604,7 +961,7 @@ class WarraqViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         val flow = resolveActiveFlow(st) ?: return
-        mutateDocument { doc ->
+        mutateDocument(forceSyncDerived = true) { doc ->
             UnifiedDocumentEngine.applyRunTransformInFlow(doc, flow, st.activeSelection, transform)
         }
     }
@@ -613,7 +970,7 @@ class WarraqViewModel(application: Application) : AndroidViewModel(application) 
         val st = _editorState.value
         val activeCell = st.activeCell
         if (activeCell != null) {
-            mutateDocument { doc ->
+            mutateDocument(forceSyncDerived = true) { doc ->
                 doc.copy(
                     blocks = doc.blocks.map { block ->
                         if (block is DocBlock.Table && block.id == activeCell.tableId) {
@@ -635,19 +992,17 @@ class WarraqViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         val flow = resolveActiveFlow(st) ?: return
-        mutateDocument { doc ->
+        mutateDocument(forceSyncDerived = true) { doc ->
             UnifiedDocumentEngine.applyParagraphTransformInFlow(doc, flow, st.activeSelection, transform)
         }
     }
 
     // ---- Formatting Controls ----
 
-    fun setFontFamily(familyName: String) {
-        applyRunFormat { it.copy(fontFamily = familyName) }
-    }
+    fun setFontFamily(familyName: String) = applyRunFormat { it.copy(fontFamily = familyName) }
 
     fun applyFontToEntireDocument(familyName: String) {
-        mutateDocument { doc ->
+        mutateDocument(forceSyncDerived = true) { doc ->
             val newBlocks = doc.blocks.map { block ->
                 when (block) {
                     is DocBlock.Paragraph -> block.copy(runs = block.runs.map { it.copy(fontFamily = familyName) })
@@ -674,14 +1029,10 @@ class WarraqViewModel(application: Application) : AndroidViewModel(application) 
 
     fun adjustFontSize(deltaPt: Float) {
         val currentSize = getSelectedParagraph()?.dominantSizePt ?: 14f
-        val target = (currentSize + deltaPt).coerceIn(8f, 72f)
-        applyRunFormat { it.copy(fontSizePt = target) }
+        applyRunFormat { it.copy(fontSizePt = (currentSize + deltaPt).coerceIn(8f, 72f)) }
     }
 
-    fun setFontSize(sizePt: Float) {
-        val target = sizePt.coerceIn(8f, 72f)
-        applyRunFormat { it.copy(fontSizePt = target) }
-    }
+    fun setFontSize(sizePt: Float) = applyRunFormat { it.copy(fontSizePt = sizePt.coerceIn(8f, 72f)) }
 
     fun toggleBold() {
         val newVal = !(getSelectedParagraph()?.runs?.firstOrNull()?.isBold ?: false)
@@ -713,6 +1064,60 @@ class WarraqViewModel(application: Application) : AndroidViewModel(application) 
         applyRunFormat { it.copy(isSuperscript = newVal, isSubscript = false) }
     }
 
+    fun applyLinkToSelection(url: String?) {
+        val clean = url?.trim()?.takeIf { it.isNotEmpty() }
+            ?.let { if (it.contains("://") || it.startsWith("mailto:")) it else "https://$it" }
+        applyRunFormat { it.copy(linkUrl = clean) }
+        _snackbarMessage.value = if (clean != null) "تم إضافة الرابط" else "تمت إزالة الرابط"
+    }
+
+    fun transformTextCase(mode: TextCaseMode) {
+        applyRunFormat { run ->
+            val converted = when (mode) {
+                TextCaseMode.UPPER -> run.text.uppercase(Locale.getDefault())
+                TextCaseMode.LOWER -> run.text.lowercase(Locale.getDefault())
+                TextCaseMode.TITLE -> run.text.split(" ").joinToString(" ") { w ->
+                    w.lowercase(Locale.getDefault()).replaceFirstChar { c ->
+                        if (c.isLowerCase()) c.titlecase(Locale.getDefault()) else c.toString()
+                    }
+                }
+            }
+            run.copy(text = converted)
+        }
+    }
+
+    // ---- Format Painter (Copy Style) ----
+
+    fun copyActiveStyle() {
+        val run = getSelectedParagraph()?.textRunsOnly()?.firstOrNull() ?: return
+        _editorState.update { it.copy(copiedStyle = run.copy(text = "")) }
+        _snackbarMessage.value = "تم نسخ التنسيق — حدد نصاً ثم اضغط تطبيق التنسيق"
+    }
+
+    fun applyCopiedStyle() {
+        val style = _editorState.value.copiedStyle ?: return
+        applyRunFormat { r ->
+            r.copy(
+                fontFamily = style.fontFamily,
+                fontSizePt = style.fontSizePt,
+                isBold = style.isBold,
+                isItalic = style.isItalic,
+                isUnderline = style.isUnderline,
+                isStrikethrough = style.isStrikethrough,
+                isSubscript = style.isSubscript,
+                isSuperscript = style.isSuperscript,
+                textColorHex = style.textColorHex,
+                highlightColorHex = style.highlightColorHex,
+            )
+        }
+        _editorState.update { it.copy(copiedStyle = null) }
+        _snackbarMessage.value = "تم تطبيق التنسيق المنسوخ"
+    }
+
+    fun clearCopiedStyle() {
+        _editorState.update { it.copy(copiedStyle = null) }
+    }
+
     fun clearFormatting() {
         applyRunFormat {
             it.copy(
@@ -722,6 +1127,7 @@ class WarraqViewModel(application: Application) : AndroidViewModel(application) 
                 isStrikethrough = false,
                 isSubscript = false,
                 isSuperscript = false,
+                linkUrl = null,
                 textColorHex = "1A2124",
                 highlightColorHex = null,
                 fontSizePt = 14f,
@@ -730,17 +1136,11 @@ class WarraqViewModel(application: Application) : AndroidViewModel(application) 
         _snackbarMessage.value = "تم مسح تنسيق النص المحدد"
     }
 
-    fun setTextColor(hex: String) {
-        applyRunFormat { it.copy(textColorHex = hex.removePrefix("#").uppercase()) }
-    }
+    fun setTextColor(hex: String) = applyRunFormat { it.copy(textColorHex = hex.removePrefix("#").uppercase()) }
 
-    fun setHighlightColor(hex: String?) {
-        applyRunFormat { it.copy(highlightColorHex = hex?.removePrefix("#")?.uppercase()) }
-    }
+    fun setHighlightColor(hex: String?) = applyRunFormat { it.copy(highlightColorHex = hex?.removePrefix("#")?.uppercase()) }
 
-    fun setAlignment(alignment: ParagraphAlignment) {
-        applyParagraphFormat { it.copy(alignment = alignment) }
-    }
+    fun setAlignment(alignment: ParagraphAlignment) = applyParagraphFormat { it.copy(alignment = alignment) }
 
     fun toggleDirection() {
         applyParagraphFormat { p ->
@@ -757,14 +1157,12 @@ class WarraqViewModel(application: Application) : AndroidViewModel(application) 
     fun setListType(listType: ListType) {
         applyParagraphFormat { p ->
             val next = if (p.listType == listType) ListType.NONE else listType
-            p.copy(listType = next)
+            p.copy(listType = next, isChecked = if (next != ListType.CHECKLIST) false else p.isChecked)
         }
     }
 
-    fun adjustIndent(deltaPt: Float) {
-        applyParagraphFormat { p ->
-            p.copy(indentStartPt = (p.indentStartPt + deltaPt).coerceIn(0f, 120f))
-        }
+    fun adjustIndent(deltaPt: Float) = applyParagraphFormat { p ->
+        p.copy(indentStartPt = (p.indentStartPt + deltaPt).coerceIn(0f, 120f))
     }
 
     fun setParagraphStyle(style: ParagraphStyle) {
@@ -794,36 +1192,69 @@ class WarraqViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun setLineSpacing(multiplier: Float) {
-        applyParagraphFormat { it.copy(lineSpacingMultiplier = multiplier.coerceIn(1.0f, 2.5f)) }
+    fun setLineSpacing(multiplier: Float) = applyParagraphFormat {
+        it.copy(lineSpacingMultiplier = multiplier.coerceIn(1.0f, 2.5f))
     }
 
-    fun setSpaceBefore(pt: Float) {
-        applyParagraphFormat { it.copy(spaceBeforePt = pt.coerceIn(0f, 36f)) }
+    fun setSpaceBefore(pt: Float) = applyParagraphFormat { it.copy(spaceBeforePt = pt.coerceIn(0f, 36f)) }
+
+    fun setSpaceAfter(pt: Float) = applyParagraphFormat { it.copy(spaceAfterPt = pt.coerceIn(0f, 36f)) }
+
+    fun toggleParagraphShading() = applyParagraphFormat { p ->
+        p.copy(
+            shadingHex = if (p.shadingHex == null) "F2EFE8" else null,
+            hasStartAccentBorder = p.shadingHex == null,
+        )
     }
 
-    fun setSpaceAfter(pt: Float) {
-        applyParagraphFormat { it.copy(spaceAfterPt = pt.coerceIn(0f, 36f)) }
+    fun toggleParagraphBottomBorder() = applyParagraphFormat { p -> p.copy(hasBottomBorder = !p.hasBottomBorder) }
+
+    // ---- Comments ----
+
+    fun addComment(commentText: String) {
+        val clean = commentText.trim()
+        if (clean.isEmpty()) return
+        val quote = getSelectedTextSnippet()
+        mutateDocument(recordUndo = false, forceSyncDerived = true) { doc ->
+            doc.copy(
+                comments = listOf(DocumentComment(quoteSnippet = quote, text = clean)) + doc.comments
+            )
+        }
+        _snackbarMessage.value = "تم إضافة التعليق"
     }
 
-    fun toggleParagraphShading() {
-        applyParagraphFormat { p ->
-            p.copy(
-                shadingHex = if (p.shadingHex == null) "F2EFE8" else null,
-                hasStartAccentBorder = p.shadingHex == null,
+    fun toggleResolveComment(commentId: String) {
+        mutateDocument(recordUndo = false, forceSyncDerived = true) { doc ->
+            doc.copy(
+                comments = doc.comments.map {
+                    if (it.id == commentId) it.copy(isResolved = !it.isResolved) else it
+                }
             )
         }
     }
 
-    fun toggleParagraphBottomBorder() {
-        applyParagraphFormat { p -> p.copy(hasBottomBorder = !p.hasBottomBorder) }
+    fun deleteComment(commentId: String) {
+        mutateDocument(recordUndo = false, forceSyncDerived = true) { doc ->
+            doc.copy(comments = doc.comments.filterNot { it.id == commentId })
+        }
     }
 
     // ---- Insert Operations ----
 
+    fun insertTextAtCursor(snippet: String) {
+        val st = _editorState.value
+        val flow = resolveActiveFlow(st) ?: return
+        val pos = st.activeSelection.max.coerceIn(0, flow.combinedText.length)
+        val minPos = st.activeSelection.min.coerceIn(0, flow.combinedText.length)
+        val newText = flow.combinedText.replaceRange(minPos, pos, snippet)
+        val newCursor = minPos + snippet.length
+        updateFlowText(flow.key, newText, TextRange(newCursor))
+        setEditMode(true)
+    }
+
     private fun insertBlockAfterCursor(newBlock: DocBlock) {
         val st = _editorState.value
-        mutateDocument { doc ->
+        mutateDocument(forceSyncDerived = true) { doc ->
             val list = doc.blocks.toMutableList()
             val flow = resolveActiveFlow(st)
             val insertAt = if (flow != null) {
@@ -833,7 +1264,6 @@ class WarraqViewModel(application: Application) : AndroidViewModel(application) 
                 list.size
             }
             list.add(insertAt.coerceIn(0, list.size), newBlock)
-            // Ensure there is always an editable trailing paragraph after a table/page break
             if (newBlock is DocBlock.Table || newBlock is DocBlock.PageBreak) {
                 if (insertAt + 1 >= list.size || list[insertAt + 1] !is DocBlock.Paragraph) {
                     val font = doc.lastKnownDefaultFont
@@ -860,11 +1290,13 @@ class WarraqViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun insertTable(rowsCount: Int = 3, colsCount: Int = 3) {
+        val rCount = rowsCount.coerceIn(1, 8)
+        val cCount = colsCount.coerceIn(1, 6)
         val currentFont = getSelectedParagraph()?.dominantFont ?: "Cairo"
-        val rows = List(rowsCount) { r ->
+        val rows = List(rCount) { r ->
             TableRow(
                 isHeader = r == 0,
-                cells = List(colsCount) { c ->
+                cells = List(cCount) { c ->
                     TableCell(
                         shadingHex = if (r == 0) "1B4D5C" else null,
                         paragraphs = listOf(
@@ -890,9 +1322,7 @@ class WarraqViewModel(application: Application) : AndroidViewModel(application) 
         setEditMode(true)
     }
 
-    fun insertPageBreak() {
-        insertBlockAfterCursor(DocBlock.PageBreak())
-    }
+    fun insertPageBreak() = insertBlockAfterCursor(DocBlock.PageBreak())
 
     fun insertImageFromUri(uri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
@@ -927,7 +1357,7 @@ class WarraqViewModel(application: Application) : AndroidViewModel(application) 
                     spaceAfterPt = 8f,
                 )
                 withContext(Dispatchers.Main) {
-                    mutateDocument { doc ->
+                    mutateDocument(forceSyncDerived = true) { doc ->
                         val updatedMedia = doc.addedMedia.toMutableMap().apply { put(zipPath, bytes) }
                         val list = doc.blocks.toMutableList()
                         list.add(block)
@@ -942,7 +1372,7 @@ class WarraqViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun deleteBlockByIndex(blockIndex: Int) {
-        mutateDocument { doc ->
+        mutateDocument(forceSyncDerived = true) { doc ->
             val list = doc.blocks.toMutableList()
             if (blockIndex in list.indices) list.removeAt(blockIndex)
             doc.copy(
@@ -953,11 +1383,11 @@ class WarraqViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // ---- Table Row / Col Operations ----
+    // ---- Table Operations ----
 
     fun addTableRow(tableId: String) {
         val currentFont = getSelectedParagraph()?.dominantFont ?: "Cairo"
-        mutateDocument { doc ->
+        mutateDocument(forceSyncDerived = true) { doc ->
             doc.copy(
                 blocks = doc.blocks.map { block ->
                     if (block is DocBlock.Table && block.id == tableId) {
@@ -982,9 +1412,24 @@ class WarraqViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun deleteTableRow(tableId: String, rowIndex: Int) {
+        mutateDocument(forceSyncDerived = true) { doc ->
+            doc.copy(
+                blocks = doc.blocks.map { block ->
+                    if (block is DocBlock.Table && block.id == tableId && block.rows.size > 1) {
+                        val updated = block.rows.toMutableList().apply {
+                            if (rowIndex in indices) removeAt(rowIndex)
+                        }
+                        block.copy(rows = updated)
+                    } else block
+                }
+            )
+        }
+    }
+
     fun addTableColumn(tableId: String) {
         val currentFont = getSelectedParagraph()?.dominantFont ?: "Cairo"
-        mutateDocument { doc ->
+        mutateDocument(forceSyncDerived = true) { doc ->
             doc.copy(
                 blocks = doc.blocks.map { block ->
                     if (block is DocBlock.Table && block.id == tableId) {
@@ -1018,8 +1463,80 @@ class WarraqViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun updatePageSetup(newSetup: PageSetup) {
-        mutateDocument { it.copy(pageSetup = newSetup) }
+    fun deleteTableColumn(tableId: String, colIndex: Int) {
+        mutateDocument(forceSyncDerived = true) { doc ->
+            doc.copy(
+                blocks = doc.blocks.map { block ->
+                    if (block is DocBlock.Table && block.id == tableId) {
+                        val cols = block.rows.firstOrNull()?.cells?.size ?: 1
+                        if (cols <= 1) block
+                        else block.copy(
+                            rows = block.rows.map { row ->
+                                val updated = row.cells.toMutableList().apply {
+                                    if (colIndex in indices) removeAt(colIndex)
+                                }
+                                row.copy(cells = updated)
+                            }
+                        )
+                    } else block
+                }
+            )
+        }
+    }
+
+    fun toggleTableHeaderRow(tableId: String) {
+        mutateDocument(forceSyncDerived = true) { doc ->
+            doc.copy(
+                blocks = doc.blocks.map { block ->
+                    if (block is DocBlock.Table && block.id == tableId && block.rows.isNotEmpty()) {
+                        val first = block.rows.first()
+                        val nextHeader = !first.isHeader
+                        val updatedFirst = first.copy(
+                            isHeader = nextHeader,
+                            cells = first.cells.map { c ->
+                                c.copy(
+                                    shadingHex = if (nextHeader) "1B4D5C" else null,
+                                    paragraphs = c.paragraphs.map { p ->
+                                        p.copy(
+                                            runs = p.runs.map { r ->
+                                                r.copy(
+                                                    isBold = nextHeader,
+                                                    textColorHex = if (nextHeader) "FFFFFF" else "1A2124",
+                                                )
+                                            }
+                                        )
+                                    }
+                                )
+                            }
+                        )
+                        block.copy(rows = listOf(updatedFirst) + block.rows.drop(1))
+                    } else block
+                }
+            )
+        }
+    }
+
+    // ---- Page Setup / Color / Header & Footer ----
+
+    fun updatePageSetup(newSetup: PageSetup) = mutateDocument(forceSyncDerived = true) { it.copy(pageSetup = newSetup) }
+
+    fun updateHeaderFooter(header: String, footer: String, showPageNumbers: Boolean) {
+        mutateDocument(forceSyncDerived = true) { doc ->
+            doc.copy(
+                pageSetup = doc.pageSetup.copy(
+                    headerText = header,
+                    footerText = footer,
+                    showPageNumbers = showPageNumbers,
+                )
+            )
+        }
+    }
+
+    fun setPageColor(hex: String) {
+        val clean = hex.removePrefix("#").uppercase()
+        mutateDocument(forceSyncDerived = true) { doc ->
+            doc.copy(pageSetup = doc.pageSetup.copy(pageColorHex = clean))
+        }
     }
 
     // ---- Export & Live PDF Preview ----

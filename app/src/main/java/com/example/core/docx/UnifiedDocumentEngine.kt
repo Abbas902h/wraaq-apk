@@ -91,13 +91,18 @@ object UnifiedDocumentEngine {
 
     /**
      * Converts flat [blocks] into continuous Google Docs flow segments.
-     * Note: If a paragraph contains an embedded image AND text, we display the image right
-     * before/after the text flow cleanly while preserving both inside [blocks].
+     * Caps each TextFlow chunk at [maxParagraphsPerFlow] paragraphs and [maxCharsPerFlow] chars
+     * so even 200+ page documents render and edit at 60/120 fps in LazyColumn without OOM/ANR.
      */
-    fun segmentize(blocks: List<DocBlock>): List<DocumentSegment> {
+    fun segmentize(
+        blocks: List<DocBlock>,
+        maxParagraphsPerFlow: Int = 18,
+        maxCharsPerFlow: Int = 2400,
+    ): List<DocumentSegment> {
         val segments = mutableListOf<DocumentSegment>()
         val pendingIndices = mutableListOf<Int>()
         val pendingParagraphs = mutableListOf<DocBlock.Paragraph>()
+        var pendingChars = 0
 
         fun flushTextFlow() {
             if (pendingParagraphs.isNotEmpty()) {
@@ -111,6 +116,7 @@ object UnifiedDocumentEngine {
                 )
                 pendingIndices.clear()
                 pendingParagraphs.clear()
+                pendingChars = 0
             }
         }
 
@@ -119,8 +125,16 @@ object UnifiedDocumentEngine {
                 is DocBlock.Paragraph -> {
                     val imgRuns = block.runs.filter { it.embeddedImagePath != null }
                     if (imgRuns.isEmpty()) {
+                        val len = block.textOnly().length + 1
+                        if (pendingParagraphs.isNotEmpty() &&
+                            (pendingParagraphs.size >= maxParagraphsPerFlow ||
+                                (pendingChars + len > maxCharsPerFlow))
+                        ) {
+                            flushTextFlow()
+                        }
                         pendingIndices.add(idx)
                         pendingParagraphs.add(block)
+                        pendingChars += len
                     } else {
                         flushTextFlow()
                         imgRuns.forEachIndexed { iIdx, img ->
@@ -136,6 +150,84 @@ object UnifiedDocumentEngine {
                         if (block.textOnly().isNotEmpty()) {
                             pendingIndices.add(idx)
                             pendingParagraphs.add(block)
+                        }
+                    }
+                }
+                is DocBlock.Table -> {
+                    flushTextFlow()
+                    segments.add(DocumentSegment.TableBlock("tbl_${block.id}", idx, block))
+                }
+                is DocBlock.PageBreak -> {
+                    flushTextFlow()
+                    segments.add(DocumentSegment.PageBreakBlock("brk_${block.id}", idx, block))
+                }
+            }
+        }
+        flushTextFlow()
+        return segments
+    }
+
+    /**
+     * Segmentizes only a specific list of `(originalBlockIndex, DocBlock)` entries (used by DocumentPaginator
+     * so each printed page contains its own fast, editable flow chunks!).
+     */
+    fun segmentizeIndexed(
+        indexedBlocks: List<Pair<Int, DocBlock>>,
+        maxParagraphsPerFlow: Int = 18,
+        maxCharsPerFlow: Int = 2400,
+    ): List<DocumentSegment> {
+        val segments = mutableListOf<DocumentSegment>()
+        val pendingIndices = mutableListOf<Int>()
+        val pendingParagraphs = mutableListOf<DocBlock.Paragraph>()
+        var pendingChars = 0
+
+        fun flushTextFlow() {
+            if (pendingParagraphs.isNotEmpty()) {
+                val firstId = pendingParagraphs.first().id
+                segments.add(
+                    DocumentSegment.TextFlow(
+                        key = "flow_$firstId",
+                        blockIndices = pendingIndices.toList(),
+                        paragraphs = pendingParagraphs.toList(),
+                    )
+                )
+                pendingIndices.clear()
+                pendingParagraphs.clear()
+                pendingChars = 0
+            }
+        }
+
+        indexedBlocks.forEach { (idx, block) ->
+            when (block) {
+                is DocBlock.Paragraph -> {
+                    val imgRuns = block.runs.filter { it.embeddedImagePath != null }
+                    if (imgRuns.isEmpty()) {
+                        val len = block.textOnly().length + 1
+                        if (pendingParagraphs.isNotEmpty() &&
+                            (pendingParagraphs.size >= maxParagraphsPerFlow ||
+                                (pendingChars + len > maxCharsPerFlow))
+                        ) {
+                            flushTextFlow()
+                        }
+                        pendingIndices.add(idx)
+                        pendingParagraphs.add(block)
+                        pendingChars += len
+                    } else {
+                        flushTextFlow()
+                        imgRuns.forEachIndexed { iIdx, img ->
+                            segments.add(
+                                DocumentSegment.InlineImage(
+                                    key = "img_${block.id}_$iIdx",
+                                    blockIndex = idx,
+                                    paragraph = block,
+                                    imageRun = img,
+                                )
+                            )
+                        }
+                        if (block.textOnly().isNotEmpty()) {
+                            pendingIndices.add(idx)
+                            pendingParagraphs.add(block)
+                            pendingChars += block.textOnly().length + 1
                         }
                     }
                 }
@@ -378,6 +470,7 @@ object UnifiedDocumentEngine {
                     runs = finalRuns,
                     style = newStyle,
                     listType = newListType,
+                    isChecked = if (isFreshSplit) false else baseMeta.isChecked,
                     shadingHex = if (isFreshSplit && newStyle == ParagraphStyle.NORMAL) null else baseMeta.shadingHex,
                     hasBottomBorder = if (isFreshSplit) false else baseMeta.hasBottomBorder,
                     hasStartAccentBorder = if (isFreshSplit && newStyle == ParagraphStyle.NORMAL) false else baseMeta.hasStartAccentBorder,
@@ -391,10 +484,13 @@ object UnifiedDocumentEngine {
 
         // Replace ONLY the slice of blocks owned by this flow (preserving tables/images elsewhere!)
         val mutableBlocks = doc.blocks.toMutableList()
-        val firstBlockIdx = flow.blockIndices.first()
-        val lastBlockIdx = flow.blockIndices.last()
-        val before = mutableBlocks.subList(0, firstBlockIdx).toList()
-        val after = mutableBlocks.subList(lastBlockIdx + 1, mutableBlocks.size).toList()
+        if (flow.blockIndices.isEmpty()) return doc
+        val firstBlockIdx = flow.blockIndices.first().coerceIn(0, mutableBlocks.size)
+        val lastBlockIdx = flow.blockIndices.last().coerceIn(firstBlockIdx, (mutableBlocks.size - 1).coerceAtLeast(firstBlockIdx))
+        val before = if (firstBlockIdx > 0) mutableBlocks.subList(0, firstBlockIdx).toList() else emptyList()
+        val after = if (lastBlockIdx + 1 < mutableBlocks.size) {
+            mutableBlocks.subList(lastBlockIdx + 1, mutableBlocks.size).toList()
+        } else emptyList()
         return doc.copy(blocks = before + rebuilt + after)
     }
 
@@ -498,5 +594,65 @@ object UnifiedDocumentEngine {
             a.isSubscript == b.isSubscript &&
             a.isSuperscript == b.isSuperscript &&
             a.textColorHex == b.textColorHex &&
-            a.highlightColorHex == b.highlightColorHex
+            a.highlightColorHex == b.highlightColorHex &&
+            a.linkUrl == b.linkUrl
+
+    data class FindMatchRef(
+        val blockIndex: Int,
+        val startOffset: Int,
+        val endOffset: Int,
+        val isTableCell: Boolean = false,
+        val tableId: String? = null,
+        val rowIndex: Int = -1,
+        val colIndex: Int = -1,
+    )
+
+    fun findAllMatches(
+        blocks: List<DocBlock>,
+        query: String,
+        matchCase: Boolean,
+    ): List<FindMatchRef> {
+        if (query.isEmpty()) return emptyList()
+        val out = mutableListOf<FindMatchRef>()
+        blocks.forEachIndexed { bIdx, block ->
+            when (block) {
+                is DocBlock.Paragraph -> {
+                    val txt = block.textOnly()
+                    var start = 0
+                    while (true) {
+                        val found = txt.indexOf(query, start, ignoreCase = !matchCase)
+                        if (found < 0) break
+                        out.add(FindMatchRef(bIdx, found, found + query.length))
+                        start = found + query.length
+                    }
+                }
+                is DocBlock.Table -> {
+                    block.rows.forEachIndexed { rIdx, row ->
+                        row.cells.forEachIndexed { cIdx, cell ->
+                            val txt = cell.plainText
+                            var start = 0
+                            while (true) {
+                                val found = txt.indexOf(query, start, ignoreCase = !matchCase)
+                                if (found < 0) break
+                                out.add(
+                                    FindMatchRef(
+                                        blockIndex = bIdx,
+                                        startOffset = found,
+                                        endOffset = found + query.length,
+                                        isTableCell = true,
+                                        tableId = block.id,
+                                        rowIndex = rIdx,
+                                        colIndex = cIdx,
+                                    )
+                                )
+                                start = found + query.length
+                            }
+                        }
+                    }
+                }
+                is DocBlock.PageBreak -> {}
+            }
+        }
+        return out
+    }
 }

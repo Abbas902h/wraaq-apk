@@ -24,8 +24,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Comment
 import androidx.compose.material.icons.automirrored.outlined.FormatAlignLeft
 import androidx.compose.material.icons.automirrored.outlined.FormatAlignRight
 import androidx.compose.material.icons.automirrored.outlined.FormatIndentDecrease
@@ -34,8 +36,11 @@ import androidx.compose.material.icons.automirrored.outlined.FormatListBulleted
 import androidx.compose.material.icons.automirrored.outlined.FormatTextdirectionLToR
 import androidx.compose.material.icons.automirrored.outlined.FormatTextdirectionRToL
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.ChevronLeft
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.FormatAlignCenter
 import androidx.compose.material.icons.outlined.FormatAlignJustify
@@ -43,12 +48,14 @@ import androidx.compose.material.icons.outlined.FormatBold
 import androidx.compose.material.icons.outlined.FormatClear
 import androidx.compose.material.icons.outlined.FormatItalic
 import androidx.compose.material.icons.outlined.FormatListNumbered
+import androidx.compose.material.icons.outlined.FormatPaint
 import androidx.compose.material.icons.outlined.FormatQuote
 import androidx.compose.material.icons.outlined.FormatStrikethrough
 import androidx.compose.material.icons.outlined.FormatUnderlined
 import androidx.compose.material.icons.outlined.HorizontalRule
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.InsertPageBreak
+import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.SaveAlt
 import androidx.compose.material.icons.outlined.Search
@@ -58,6 +65,7 @@ import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material.icons.outlined.Title
 import androidx.compose.material.icons.outlined.Toc
 import androidx.compose.material.icons.outlined.UploadFile
+import androidx.compose.material.icons.outlined.ViewAgenda
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -100,11 +108,13 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.core.docx.DocBlock
-import com.example.core.docx.DocxDocumentModel
+import com.example.core.docx.DocumentComment
 import com.example.core.docx.ListType
 import com.example.core.docx.OutlineEntry
 import com.example.core.docx.PageSetup
@@ -120,15 +130,30 @@ import com.example.ui.components.fontFormatColor
 import com.example.ui.components.pdfBadgeColor
 import com.example.ui.theme.DocumentHighlightColors
 import com.example.ui.theme.DocumentTextColors
+import com.example.viewmodel.TextCaseMode
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
-/**
- * Google Docs–style tabbed Format Sheet opened by the top bar "A" button.
- * Tab 0: النص (Text) — B/I/U/S/Sub/Sup, Style, Font Family, Size, Color, Highlight, Clear Formatting.
- * Tab 1: الفقرة (Paragraph) — Alignment, Direction, Lists, Indent, Line/Paragraph spacing, Shading/Border.
- */
+private val DocumentPageColors = listOf(
+    "FFFFFF" to "أبيض",
+    "FCF9F2" to "كريمي",
+    "F7F3E8" to "عاجي",
+    "F1F7FC" to "أزرق هادئ",
+    "F2F8F3" to "أخضر هادئ",
+    "F5EFE4" to "ورق عتيق",
+)
+
+private val CuratedSymbols = listOf(
+    "«", "»", "—", "–", "…", "•", "✓", "✗",
+    "★", "©", "®", "™", "§", "¶", "°", "±",
+    "×", "÷", "≠", "≤", "≥", "∞", "٪", "﷼",
+    "$", "€", "£", "¥", "→", "←", "↑", "↓",
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GoogleDocsFormatSheet(
@@ -136,6 +161,7 @@ fun GoogleDocsFormatSheet(
     activeRun: TextRun?,
     activeFontName: String,
     activeSizePt: Float,
+    hasCopiedStyle: Boolean,
     fonts: List<ResolvedFont>,
     fontManager: FontManager,
     onToggleBold: () -> Unit,
@@ -144,6 +170,9 @@ fun GoogleDocsFormatSheet(
     onToggleStrike: () -> Unit,
     onToggleSubscript: () -> Unit,
     onToggleSuperscript: () -> Unit,
+    onOpenLinkEditor: () -> Unit,
+    onCopyOrApplyStyle: () -> Unit,
+    onTransformCase: (TextCaseMode) -> Unit,
     onSelectStyle: (ParagraphStyle) -> Unit,
     onOpenFontPicker: () -> Unit,
     onSetFontSize: (Float) -> Unit,
@@ -156,6 +185,7 @@ fun GoogleDocsFormatSheet(
     onToggleDirection: () -> Unit,
     onToggleBullet: () -> Unit,
     onToggleNumbered: () -> Unit,
+    onToggleChecklist: () -> Unit,
     onAdjustIndent: (Float) -> Unit,
     onLineSpacingChange: (Float) -> Unit,
     onSpaceBeforeChange: (Float) -> Unit,
@@ -199,13 +229,12 @@ fun GoogleDocsFormatSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 460.dp)
+                    .heightIn(max = 480.dp)
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 if (selectedTab == 0) {
-                    // ---- Text Formatting Controls ----
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -231,9 +260,49 @@ fun GoogleDocsFormatSheet(
                         }
                     }
 
+                    // Link & Format Painter & Case Transform quick row
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilledTonalButton(
+                            onClick = onOpenLinkEditor,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("format_link_button"),
+                        ) {
+                            Icon(Icons.Outlined.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (!activeRun?.linkUrl.isNullOrBlank()) "تعديل الرابط" else "رابط")
+                        }
+                        FilledTonalButton(
+                            onClick = onCopyOrApplyStyle,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("format_painter_button"),
+                        ) {
+                            Icon(Icons.Outlined.FormatPaint, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (hasCopiedStyle) "تطبيق التنسيق" else "نسخ التنسيق")
+                        }
+                    }
+
+                    // Latin text case helper chips
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("حالة الأحرف", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        FilterChip(selected = false, onClick = { onTransformCase(TextCaseMode.UPPER) }, label = { Text("AA") })
+                        FilterChip(selected = false, onClick = { onTransformCase(TextCaseMode.LOWER) }, label = { Text("aa") })
+                        FilterChip(selected = false, onClick = { onTransformCase(TextCaseMode.TITLE) }, label = { Text("Aa") })
+                    }
+
                     HorizontalDivider()
 
-                    // Style Selector
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("النمط", style = MaterialTheme.typography.titleSmall)
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -247,7 +316,6 @@ fun GoogleDocsFormatSheet(
                         }
                     }
 
-                    // Font Picker Row showing active font rendered in its own typeface
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -282,7 +350,6 @@ fun GoogleDocsFormatSheet(
                         )
                     }
 
-                    // Font Size Stepper + Presets
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -307,7 +374,7 @@ fun GoogleDocsFormatSheet(
                             }
                         }
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(listOf(10f, 12f, 14f, 16f, 18f, 22f, 26f, 32f)) { pt ->
+                            items(listOf(9f, 10f, 11f, 12f, 14f, 16f, 18f, 22f, 26f, 32f, 40f)) { pt ->
                                 FilterChip(
                                     selected = kotlin.math.abs(activeSizePt - pt) < 0.6f,
                                     onClick = { onSetFontSize(pt) },
@@ -317,7 +384,6 @@ fun GoogleDocsFormatSheet(
                         }
                     }
 
-                    // Text Color Swatches
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -358,7 +424,6 @@ fun GoogleDocsFormatSheet(
                         }
                     }
 
-                    // Highlight Color Swatches
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("لون التظليل", style = MaterialTheme.typography.titleSmall)
                         val currentHighlightHex = activeRun?.highlightColorHex
@@ -406,7 +471,6 @@ fun GoogleDocsFormatSheet(
                         Text("مسح تنسيق النص")
                     }
                 } else {
-                    // ---- Paragraph Formatting Controls ----
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("المحاذاة", style = MaterialTheme.typography.titleSmall)
                         SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
@@ -429,7 +493,6 @@ fun GoogleDocsFormatSheet(
                         }
                     }
 
-                    // Direction Toggle
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("اتجاه الكتابة", style = MaterialTheme.typography.titleSmall)
                         SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
@@ -460,7 +523,6 @@ fun GoogleDocsFormatSheet(
                         }
                     }
 
-                    // Lists & Indentation
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -468,42 +530,36 @@ fun GoogleDocsFormatSheet(
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text("القوائم", style = MaterialTheme.typography.titleSmall)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                FormatChipToggle(
-                                    active = paragraph.listType == ListType.BULLET,
-                                    onClick = onToggleBullet,
-                                    tag = "format_bullet_list",
-                                ) { Icon(Icons.AutoMirrored.Outlined.FormatListBulleted, contentDescription = "قائمة نقطية") }
-                                FormatChipToggle(
-                                    active = paragraph.listType == ListType.NUMBERED,
-                                    onClick = onToggleNumbered,
-                                    tag = "format_numbered_list",
-                                ) { Icon(Icons.Outlined.FormatListNumbered, contentDescription = "قائمة مرقمة") }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                FormatChipToggle(paragraph.listType == ListType.BULLET, onToggleBullet, "format_bullet_list") {
+                                    Icon(Icons.AutoMirrored.Outlined.FormatListBulleted, contentDescription = "قائمة نقطية")
+                                }
+                                FormatChipToggle(paragraph.listType == ListType.NUMBERED, onToggleNumbered, "format_numbered_list") {
+                                    Icon(Icons.Outlined.FormatListNumbered, contentDescription = "قائمة مرقمة")
+                                }
+                                FormatChipToggle(paragraph.listType == ListType.CHECKLIST, onToggleChecklist, "format_checklist") {
+                                    Icon(Icons.Outlined.CheckBox, contentDescription = "قائمة مهام")
+                                }
                             }
                         }
                         Column(
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                             horizontalAlignment = Alignment.End,
                         ) {
-                            Text("المسافة البادئة (${paragraph.indentStartPt.toInt()} pt)", style = MaterialTheme.typography.titleSmall)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                FormatChipToggle(
-                                    active = false,
-                                    onClick = { onAdjustIndent(-14f) },
-                                    tag = "format_indent_decrease",
-                                ) { Icon(Icons.AutoMirrored.Outlined.FormatIndentDecrease, contentDescription = "تقليل الإزاحة") }
-                                FormatChipToggle(
-                                    active = false,
-                                    onClick = { onAdjustIndent(+14f) },
-                                    tag = "format_indent_increase",
-                                ) { Icon(Icons.AutoMirrored.Outlined.FormatIndentIncrease, contentDescription = "زيادة الإزاحة") }
+                            Text("المسافة البادئة", style = MaterialTheme.typography.titleSmall)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                FormatChipToggle(false, { onAdjustIndent(-14f) }, "format_indent_decrease") {
+                                    Icon(Icons.AutoMirrored.Outlined.FormatIndentDecrease, contentDescription = "تقليل الإزاحة")
+                                }
+                                FormatChipToggle(false, { onAdjustIndent(+14f) }, "format_indent_increase") {
+                                    Icon(Icons.AutoMirrored.Outlined.FormatIndentIncrease, contentDescription = "زيادة الإزاحة")
+                                }
                             }
                         }
                     }
 
                     HorizontalDivider()
 
-                    // Line Spacing Presets + Slider
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -529,33 +585,19 @@ fun GoogleDocsFormatSheet(
                     }
 
                     Column {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("المسافة قبل الفقرة", style = MaterialTheme.typography.titleSmall)
                             Text("${paragraph.spaceBeforePt.toInt()} pt", style = MaterialTheme.typography.labelLarge)
                         }
-                        Slider(
-                            value = paragraph.spaceBeforePt,
-                            onValueChange = onSpaceBeforeChange,
-                            valueRange = 0f..36f,
-                        )
+                        Slider(value = paragraph.spaceBeforePt, onValueChange = onSpaceBeforeChange, valueRange = 0f..36f)
                     }
 
                     Column {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("المسافة بعد الفقرة", style = MaterialTheme.typography.titleSmall)
                             Text("${paragraph.spaceAfterPt.toInt()} pt", style = MaterialTheme.typography.labelLarge)
                         }
-                        Slider(
-                            value = paragraph.spaceAfterPt,
-                            onValueChange = onSpaceAfterChange,
-                            valueRange = 0f..36f,
-                        )
+                        Slider(value = paragraph.spaceAfterPt, onValueChange = onSpaceAfterChange, valueRange = 0f..36f)
                     }
 
                     Row(
@@ -603,9 +645,7 @@ private fun FormatChipToggle(
             .clickable(onClick = onClick)
             .testTag(tag),
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            content()
-        }
+        Box(contentAlignment = Alignment.Center) { content() }
     }
 }
 
@@ -706,14 +746,15 @@ fun DocumentOutlineSheet(
 
 @Composable
 fun WordCountDialog(
-    doc: DocxDocumentModel,
+    words: Int,
+    chars: Int,
+    paragraphs: Int,
+    totalPages: Int,
+    pagePresetLabel: String,
+    usedFonts: Set<String>,
     onDismiss: () -> Unit,
 ) {
-    val words = doc.wordCount
-    val chars = doc.characterCount
-    val paragraphs = doc.paragraphCount
     val readMinutes = if (words == 0) 0 else ceil(words / 200.0).toInt().coerceAtLeast(1)
-    val usedFonts = doc.usedFonts
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -721,11 +762,12 @@ fun WordCountDialog(
         title = { Text("إحصاءات المستند") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                StatRow("عدد الصفحات", "$totalPages")
                 StatRow("عدد الكلمات", "$words")
                 StatRow("عدد الأحرف", "$chars")
                 StatRow("عدد الفقرات", "$paragraphs")
                 StatRow("وقت القراءة التقريبي", if (readMinutes == 0) "أقل من دقيقة" else "$readMinutes دقيقة")
-                StatRow("حجم الصفحة", doc.pageSetup.presetLabel)
+                StatRow("حجم الصفحة", pagePresetLabel)
                 StatRow("الخطوط المستخدمة", "${usedFonts.size}")
                 if (usedFonts.isNotEmpty()) {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -751,6 +793,383 @@ private fun StatRow(label: String, value: String) {
     ) {
         Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(value, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
+    }
+}
+
+@Composable
+fun LinkEditorDialog(
+    initialUrl: String?,
+    onSave: (String?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var url by remember(initialUrl) { mutableStateOf(initialUrl.orEmpty()) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Outlined.Link, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+        title = { Text(if (initialUrl.isNullOrBlank()) "إضافة رابط" else "تعديل الرابط") },
+        text = {
+            OutlinedTextField(
+                value = url,
+                onValueChange = { url = it },
+                label = { Text("https://example.com") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    onSave(url)
+                    onDismiss()
+                }
+            ) { Text("حفظ") }
+        },
+        dismissButton = {
+            Row {
+                if (!initialUrl.isNullOrBlank()) {
+                    TextButton(
+                        onClick = {
+                            onSave(null)
+                            onDismiss()
+                        }
+                    ) { Text("إزالة", color = MaterialTheme.colorScheme.error) }
+                }
+                TextButton(onClick = onDismiss) { Text("إلغاء") }
+            }
+        },
+    )
+}
+
+@Composable
+fun TableSizeDialog(
+    onConfirm: (rows: Int, cols: Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var rows by remember { mutableIntStateOf(3) }
+    var cols by remember { mutableIntStateOf(3) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Outlined.TableChart, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+        title = { Text("إدراج جدول مخصص") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("عدد الصفوف", style = MaterialTheme.typography.titleSmall)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { if (rows > 1) rows-- }) { Text("−", style = MaterialTheme.typography.headlineSmall) }
+                        Text("$rows", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
+                        IconButton(onClick = { if (rows < 8) rows++ }) { Text("+", style = MaterialTheme.typography.headlineSmall) }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("عدد الأعمدة", style = MaterialTheme.typography.titleSmall)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { if (cols > 1) cols-- }) { Text("−", style = MaterialTheme.typography.headlineSmall) }
+                        Text("$cols", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
+                        IconButton(onClick = { if (cols < 6) cols++ }) { Text("+", style = MaterialTheme.typography.headlineSmall) }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(rows, cols); onDismiss() }) { Text("إدراج") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("إلغاء") }
+        },
+    )
+}
+
+@Composable
+fun HeaderFooterDialog(
+    initialHeader: String,
+    initialFooter: String,
+    initialShowNumbers: Boolean,
+    onSave: (header: String, footer: String, showNumbers: Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var header by remember(initialHeader) { mutableStateOf(initialHeader) }
+    var footer by remember(initialFooter) { mutableStateOf(initialFooter) }
+    var showNums by remember(initialShowNumbers) { mutableStateOf(initialShowNumbers) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Outlined.ViewAgenda, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+        title = { Text("رأس وتذييل الصفحة") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(
+                    value = header,
+                    onValueChange = { header = it },
+                    label = { Text("نص رأس الصفحة") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = footer,
+                    onValueChange = { footer = it },
+                    label = { Text("نص تذييل الصفحة") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("إظهار أرقام الصفحات", style = MaterialTheme.typography.bodyMedium)
+                    Switch(checked = showNums, onCheckedChange = { showNums = it })
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(header, footer, showNums); onDismiss() }) { Text("حفظ") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("إلغاء") }
+        },
+    )
+}
+
+@Composable
+fun JumpToPageDialog(
+    totalPages: Int,
+    onJump: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var input by remember { mutableStateOf("1") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("الانتقال إلى صفحة") },
+        text = {
+            OutlinedTextField(
+                value = input,
+                onValueChange = { v -> input = v.filter { it.isDigit() }.take(4) },
+                label = { Text("رقم الصفحة (1 – $totalPages)") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val page = input.toIntOrNull()?.coerceIn(1, totalPages) ?: 1
+                    onJump(page)
+                    onDismiss()
+                }
+            ) { Text("انتقال") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("إلغاء") }
+        },
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CommentsSheet(
+    comments: List<DocumentComment>,
+    quotePreview: String,
+    onAddComment: (String) -> Unit,
+    onToggleResolve: (String) -> Unit,
+    onDelete: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var draft by remember { mutableStateOf("") }
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.AutoMirrored.Outlined.Comment, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Text("التعليقات والملاحظات (${comments.size})", style = MaterialTheme.typography.titleLarge)
+            }
+
+            if (quotePreview.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = "«$quotePreview»",
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(10.dp),
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    placeholder = { Text("أضف تعليقاً أو ملاحظة…") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                Button(
+                    onClick = {
+                        if (draft.isNotBlank()) {
+                            onAddComment(draft)
+                            draft = ""
+                        }
+                    },
+                    modifier = Modifier.height(48.dp),
+                ) { Text("إضافة") }
+            }
+
+            if (comments.isEmpty()) {
+                Text(
+                    "لا توجد تعليقات على هذا المستند بعد.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 12.dp),
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(comments, key = { it.id }) { comment ->
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp)),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (comment.quoteSnippet.isNotBlank()) {
+                                    Text(
+                                        text = "«${comment.quoteSnippet}»",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Text(
+                                    text = comment.text,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        textDecoration = if (comment.isResolved) TextDecoration.LineThrough else TextDecoration.None
+                                    ),
+                                    color = if (comment.isResolved) MaterialTheme.colorScheme.onSurfaceVariant
+                                    else MaterialTheme.colorScheme.onSurface,
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
+                                ) {
+                                    TextButton(onClick = { onToggleResolve(comment.id) }) {
+                                        Text(if (comment.isResolved) "إعادة فتح" else "تم الحل")
+                                    }
+                                    IconButton(onClick = { onDelete(comment.id) }) {
+                                        Icon(
+                                            Icons.Outlined.DeleteOutline,
+                                            contentDescription = "حذف التعليق",
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SpecialSymbolsSheet(
+    onInsertText: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val today = remember {
+        SimpleDateFormat("d MMMM yyyy", Locale.forLanguageTag("ar")).format(Date())
+    }
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("إدراج تاريخ أو رمز خاص", style = MaterialTheme.typography.titleLarge)
+
+            FilledTonalButton(
+                onClick = {
+                    onInsertText(today)
+                    onDismiss()
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+            ) {
+                Icon(Icons.Outlined.CalendarToday, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("تاريخ اليوم: $today")
+            }
+
+            CuratedSymbols.chunked(8).forEach { rowItems ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    rowItems.forEach { sym ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    onInsertText(sym)
+                                    onDismiss()
+                                },
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(sym, fontSize = 18.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1019,17 +1438,22 @@ fun ColorPickerSheet(
 fun PageSetupSheet(
     pageSetup: PageSetup,
     onUpdatePageSetup: (PageSetup) -> Unit,
+    onOpenHeaderFooter: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Text("إعداد الصفحة والهوامش", style = MaterialTheme.typography.titleLarge)
+            Text("إعداد الصفحة والمظهر", style = MaterialTheme.typography.titleLarge)
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("حجم الورق", style = MaterialTheme.typography.titleSmall)
@@ -1049,9 +1473,7 @@ fun PageSetupSheet(
                                 )
                             },
                             shape = SegmentedButtonDefaults.itemShape(idx, PageSizePreset.entries.size),
-                        ) {
-                            Text(preset.labelAr)
-                        }
+                        ) { Text(preset.labelAr) }
                     }
                 }
             }
@@ -1098,6 +1520,52 @@ fun PageSetupSheet(
                 }
             }
 
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("لون الصفحة", style = MaterialTheme.typography.titleSmall)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(DocumentPageColors) { (hex, label) ->
+                        val selected = pageSetup.pageColorHex.equals(hex, ignoreCase = true)
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(android.graphics.Color.parseColor("#$hex")))
+                                    .border(
+                                        width = if (selected) 3.dp else 1.dp,
+                                        color = if (selected) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.outlineVariant,
+                                        shape = CircleShape,
+                                    )
+                                    .clickable {
+                                        onUpdatePageSetup(pageSetup.copy(pageColorHex = hex))
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (selected) {
+                                    Icon(Icons.Outlined.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                }
+                            }
+                            Text(label, style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+            }
+
+            OutlinedButton(
+                onClick = {
+                    onDismiss()
+                    onOpenHeaderFooter()
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+            ) {
+                Icon(Icons.Outlined.ViewAgenda, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("تعديل رأس وتذييل الصفحة وأرقام الصفحات")
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1117,29 +1585,43 @@ fun PageSetupSheet(
 @Composable
 fun InsertBlockSheet(
     onInsertImage: () -> Unit,
-    onInsertTable: () -> Unit,
+    onInsertTableCustom: () -> Unit,
     onInsertHorizontalRule: () -> Unit,
     onInsertPageBreak: () -> Unit,
+    onInsertLink: () -> Unit,
+    onInsertComment: () -> Unit,
+    onOpenHeaderFooter: () -> Unit,
+    onOpenSymbolsAndDate: () -> Unit,
     onSetHeading: () -> Unit,
     onSetQuote: () -> Unit,
     onToggleBullet: () -> Unit,
     onToggleNumbered: () -> Unit,
+    onToggleChecklist: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text("إدراج داخل المستند", style = MaterialTheme.typography.titleLarge)
             val items = listOf(
                 Triple("صورة", Icons.Outlined.Image, onInsertImage),
-                Triple("جدول (3×3)", Icons.Outlined.TableChart, onInsertTable),
+                Triple("جدول مخصص", Icons.Outlined.TableChart, onInsertTableCustom),
+                Triple("رابط", Icons.Outlined.Link, onInsertLink),
+                Triple("تعليق", Icons.AutoMirrored.Outlined.Comment, onInsertComment),
+                Triple("قائمة مهام", Icons.Outlined.CheckBox, onToggleChecklist),
                 Triple("خط فاصل", Icons.Outlined.HorizontalRule, onInsertHorizontalRule),
                 Triple("فاصل صفحة", Icons.Outlined.InsertPageBreak, onInsertPageBreak),
+                Triple("رأس وتذييل", Icons.Outlined.ViewAgenda, onOpenHeaderFooter),
+                Triple("تاريخ / رمز", Icons.Outlined.CalendarToday, onOpenSymbolsAndDate),
                 Triple("عنوان فرعي", Icons.Outlined.Title, onSetHeading),
                 Triple("اقتباس", Icons.Outlined.FormatQuote, onSetQuote),
                 Triple("قائمة نقطية", Icons.AutoMirrored.Outlined.FormatListBulleted, onToggleBullet),
@@ -1154,7 +1636,7 @@ fun InsertBlockSheet(
                         Surface(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(56.dp)
+                                .height(54.dp)
                                 .clip(RoundedCornerShape(14.dp))
                                 .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
                                 .clickable {
@@ -1263,10 +1745,7 @@ fun ExportAndPreviewSheet(
                     Switch(checked = includePageNumbers, onCheckedChange = { includePageNumbers = it })
                 }
 
-                LivePdfPreviewBox(
-                    pdfBytes = pdfPreviewBytes,
-                    isLoading = isExporting,
-                )
+                LivePdfPreviewBox(pdfBytes = pdfPreviewBytes, isLoading = isExporting)
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1416,9 +1895,7 @@ private fun LivePdfPreviewBox(
                         .fillMaxWidth()
                         .height(220.dp),
                     contentAlignment = Alignment.Center,
-                ) {
-                    CircularProgressIndicator()
-                }
+                ) { CircularProgressIndicator() }
             } else if (previewBitmap != null) {
                 Image(
                     bitmap = previewBitmap!!.asImageBitmap(),

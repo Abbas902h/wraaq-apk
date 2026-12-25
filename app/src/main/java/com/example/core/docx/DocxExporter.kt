@@ -269,7 +269,7 @@ object DocxExporter {
         if (p.hasPageBreakBefore) {
             sb.append("<w:pageBreakBefore/>")
         }
-        if (p.listType != ListType.NONE) {
+        if (p.listType == ListType.BULLET || p.listType == ListType.NUMBERED) {
             val numId = if (p.listType == ListType.BULLET) "1" else "2"
             sb.append("""<w:numPr><w:ilvl w:val="${p.listLevel}"/><w:numId w:val="$numId"/></w:numPr>""")
         }
@@ -300,6 +300,11 @@ object DocxExporter {
         }
         sb.append("""<w:jc w:val="${p.alignment.ooxmlValue}"/>""")
         sb.append("</w:pPr>")
+
+        if (p.listType == ListType.CHECKLIST) {
+            val box = if (p.isChecked) "☑ " else "☐ "
+            sb.append("""<w:r><w:rPr><w:color w:val="1B4D5C"/></w:rPr><w:t xml:space="preserve">$box</w:t></w:r>""")
+        }
 
         p.runs.forEach { run ->
             if (run.isPageBreak) {

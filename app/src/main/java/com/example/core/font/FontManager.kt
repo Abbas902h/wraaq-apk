@@ -220,7 +220,9 @@ class FontManager(
     ): FontFamily {
         val key = familyName?.trim()?.lowercase().orEmpty()
         if (key.isBlank()) {
-            return FontFamily(Font(R.font.cairo, FontWeight.Normal))
+            return composeFontFamilyCache.getOrPut("cairo") {
+                FontFamily(Font(R.font.cairo, FontWeight.Normal))
+            }
         }
         composeFontFamilyCache[key]?.let { return it }
 
@@ -228,20 +230,25 @@ class FontManager(
             it.familyName.equals(familyName, ignoreCase = true) ||
                 it.displayName.equals(familyName, ignoreCase = true)
         }
+        val defaultCairo = {
+            composeFontFamilyCache.getOrPut("cairo") {
+                FontFamily(Font(R.font.cairo, FontWeight.Normal))
+            }
+        }
         val ff = when {
             match?.isBuiltIn == true && match.bundledResId != null -> {
                 FontFamily(Font(match.bundledResId, FontWeight.Normal))
             }
             match != null -> {
                 val tf = runCatching { Typeface.createFromFile(match.sfntFilePath) }.getOrNull()
-                if (tf != null) FontFamily(tf) else FontFamily(Font(R.font.cairo))
+                if (tf != null) FontFamily(tf) else defaultCairo()
             }
-            key.contains("amiri") -> FontFamily(Font(R.font.amiri))
-            key.contains("tajawal") -> FontFamily(Font(R.font.tajawal))
-            key.contains("cairo") -> FontFamily(Font(R.font.cairo))
+            key.contains("amiri") -> composeFontFamilyCache.getOrPut("amiri") { FontFamily(Font(R.font.amiri)) }
+            key.contains("tajawal") -> composeFontFamilyCache.getOrPut("tajawal") { FontFamily(Font(R.font.tajawal)) }
+            key.contains("cairo") -> defaultCairo()
             key.contains("serif") || key.contains("times") -> FontFamily.Serif
             key.contains("mono") || key.contains("courier") -> FontFamily.Monospace
-            else -> FontFamily(Font(R.font.cairo))
+            else -> defaultCairo()
         }
         composeFontFamilyCache[key] = ff
         return ff
