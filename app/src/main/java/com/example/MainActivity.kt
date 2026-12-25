@@ -20,8 +20,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.FontDownload
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.FontDownload
 import androidx.compose.material.icons.outlined.NoteAdd
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -33,6 +35,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -103,6 +106,7 @@ private fun WarraqRootApp(viewModel: WarraqViewModel) {
     val fontSampleText by viewModel.fontSampleText.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
     val snackbarMsg by viewModel.snackbarMessage.collectAsStateWithLifecycle()
+    val errorDialogMsg by viewModel.errorDialogMessage.collectAsStateWithLifecycle()
     val editorState by viewModel.editorState.collectAsStateWithLifecycle()
 
     LaunchedEffect(snackbarMsg) {
@@ -316,6 +320,7 @@ private fun WarraqRootApp(viewModel: WarraqViewModel) {
                         viewModel = viewModel,
                         onBack = { viewModel.navigateTo(AppScreen.Library) },
                         onImportFont = ::launchFontPicker,
+                        onOpenFonts = { viewModel.navigateTo(AppScreen.Fonts) },
                         onPickImage = {
                             imagePicker.launch(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
@@ -364,5 +369,26 @@ private fun WarraqRootApp(viewModel: WarraqViewModel) {
                 }
             }
         }
+    }
+
+    if (errorDialogMsg != null) {
+        AlertDialog(
+            onDismissRequest = viewModel::clearErrorDialog,
+            icon = {
+                Icon(
+                    Icons.Outlined.ErrorOutline,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                )
+            },
+            title = { Text("تعذّر فتح الملف") },
+            text = { Text(errorDialogMsg.orEmpty()) },
+            confirmButton = {
+                TextButton(
+                    onClick = viewModel::clearErrorDialog,
+                    modifier = Modifier.testTag("error_dialog_dismiss_button"),
+                ) { Text("حسناً") }
+            },
+        )
     }
 }

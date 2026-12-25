@@ -334,6 +334,8 @@ object DocxExporter {
                 if (run.isItalic) sb.append("<w:i/><w:iCs/>")
                 if (run.isUnderline) sb.append("""<w:u w:val="single"/>""")
                 if (run.isStrikethrough) sb.append("<w:strike/>")
+                if (run.isSubscript) sb.append("""<w:vertAlign w:val="subscript"/>""")
+                else if (run.isSuperscript) sb.append("""<w:vertAlign w:val="superscript"/>""")
                 sb.append("""<w:color w:val="${run.textColorHex}"/>""")
                 val szHalf = (run.fontSizePt * 2f).toInt().coerceIn(12, 192)
                 sb.append("""<w:sz w:val="$szHalf"/><w:szCs w:val="$szHalf"/>""")

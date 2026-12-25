@@ -79,6 +79,8 @@ data class TextRun(
     val isStrikethrough: Boolean = false,
     val textColorHex: String = "1A2124",      // RRGGBB
     val highlightColorHex: String? = null,    // RRGGBB or null
+    val isSubscript: Boolean = false,
+    val isSuperscript: Boolean = false,
     val hasTabBefore: Boolean = false,
     val hasBreakBefore: Boolean = false,
     val isLineBreakOnly: Boolean = false,
@@ -179,6 +181,18 @@ data class DocxDocumentModel(
                 is DocBlock.PageBreak -> 0
             }
         }
+
+    val characterCount: Int
+        get() = blocks.sumOf { block ->
+            when (block) {
+                is DocBlock.Paragraph -> block.plainText.length
+                is DocBlock.Table -> block.rows.sumOf { r -> r.cells.sumOf { it.plainText.length } }
+                is DocBlock.PageBreak -> 0
+            }
+        }
+
+    val paragraphCount: Int
+        get() = blocks.count { it is DocBlock.Paragraph && it.plainText.isNotBlank() }
 
     val usedFonts: Set<String>
         get() {

@@ -216,6 +216,11 @@ object PdfExporter {
                             if (run.isStrikethrough) {
                                 ssb.setSpan(StrikethroughSpan(), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                             }
+                            if (run.isSubscript) {
+                                ssb.setSpan(android.text.style.SubscriptSpan(), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                            } else if (run.isSuperscript) {
+                                ssb.setSpan(android.text.style.SuperscriptSpan(), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                            }
                         }
 
                         val indentPx = block.indentStartPt + (block.listLevel * 14f)

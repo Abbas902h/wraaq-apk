@@ -1,27 +1,35 @@
 package com.example
 
 import com.example.core.docx.DocBlock
+import com.example.core.docx.DocumentSegment
+import com.example.core.docx.DocxDocumentModel
 import com.example.core.docx.DocxExporter
 import com.example.core.docx.DocxParser
 import com.example.core.docx.DocxTemplates
 import com.example.core.docx.DocumentTemplate
 import com.example.core.docx.ListType
 import com.example.core.docx.ParagraphAlignment
+import com.example.core.docx.ParagraphStyle
 import com.example.core.docx.TableCell
 import com.example.core.docx.TableRow
 import com.example.core.docx.TextRun
+import com.example.core.docx.UnifiedDocumentEngine
 import com.example.core.font.FontFormat
 import com.example.core.font.SfntTableInput
 import com.example.core.font.SfntWriterAndMeta
 import com.example.core.font.Woff1Decoder
+import androidx.compose.ui.text.TextRange
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.zip.Deflater
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 class WarraqCoreEngineTest {
 
@@ -182,6 +190,140 @@ class WarraqCoreEngineTest {
         assertEquals(FontFormat.WOFF, SfntWriterAndMeta.detectFormat("wOFF\u0000\u0001\u0000\u0000".toByteArray(), "x"))
         assertEquals(FontFormat.OTF, SfntWriterAndMeta.detectFormat("OTTO\u0000\u000C\u0000\u0000".toByteArray(), "x"))
         assertEquals(FontFormat.TTF, SfntWriterAndMeta.detectFormat(byteArrayOf(0, 1, 0, 0), "x"))
+    }
+
+    @Test
+    fun docxParserHandlesBomBackslashRelsSdtInsAlternateContentAndVertAlign() {
+        val relsXml = """
+            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+              <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word\document2.xml"/>
+            </Relationships>
+        """.trimIndent()
+
+        val docXml = """
+            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+                        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">
+              <w:body>
+                <w:sdt>
+                  <w:sdtContent>
+                    <w:p><w:r><w:t>محتوى SDT</w:t></w:r></w:p>
+                  </w:sdtContent>
+                </w:sdt>
+                <w:p>
+                  <w:r><w:t>بداية </w:t></w:r>
+                  <w:ins><w:r><w:t>مُدرج</w:t></w:r></w:ins>
+                  <w:del><w:r><w:delText>محذوف</w:delText></w:r></w:del>
+                  <w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:t>2</w:t></w:r>
+                </w:p>
+                <mc:AlternateContent>
+                  <mc:Choice Requires="wps">
+                    <w:p><w:r><w:t>اختيار أساسي</w:t></w:r></w:p>
+                  </mc:Choice>
+                  <mc:Fallback>
+                    <w:p><w:r><w:t>بديل مكرر</w:t></w:r></w:p>
+                  </mc:Fallback>
+                </mc:AlternateContent>
+                <w:sectPr/>
+              </w:body>
+            </w:document>
+        """.trimIndent()
+
+        val bom = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())
+        val zipBytes = ByteArrayOutputStream().use { baos ->
+            ZipOutputStream(baos).use { zos ->
+                zos.putNextEntry(ZipEntry("_rels\\.rels"))
+                zos.write(relsXml.toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+
+                zos.putNextEntry(ZipEntry("word\\document2.xml"))
+                zos.write(bom + docXml.toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+            }
+            baos.toByteArray()
+        }
+
+        val parsed = DocxParser.parse(zipBytes, "RealWorld")
+        val paragraphs = parsed.blocks.filterIsInstance<DocBlock.Paragraph>()
+        val allText = paragraphs.joinToString("\n") { it.plainText }
+
+        assertTrue("Should unwrap w:sdt content", allText.contains("محتوى SDT"))
+        assertTrue("Should include w:ins text", allText.contains("مُدرج"))
+        assertFalse("Should skip w:del text", allText.contains("محذوف"))
+        assertTrue("Should include mc:Choice", allText.contains("اختيار أساسي"))
+        assertFalse("Should skip mc:Fallback duplicate", allText.contains("بديل مكرر"))
+
+        val supRun = paragraphs.flatMap { it.runs }.firstOrNull { it.text == "2" }
+        assertTrue("Should parse superscript vertAlign", supRun?.isSuperscript == true)
+    }
+
+    @Test
+    fun docxParserReportsClearArabicErrorForLegacyOleDocAndPdf() {
+        val oleBytes = byteArrayOf(0xD0.toByte(), 0xCF.toByte(), 0x11, 0xE0.toByte(), 0, 0, 0, 0)
+        val oleErr = runCatching { DocxParser.parse(oleBytes, "legacy") }.exceptionOrNull()
+        assertTrue(oleErr?.message?.contains("DOC القديمة") == true)
+
+        val pdfBytes = "%PDF-1.7\n...".toByteArray(Charsets.US_ASCII)
+        val pdfErr = runCatching { DocxParser.parse(pdfBytes, "fake") }.exceptionOrNull()
+        assertTrue(pdfErr?.message?.contains("PDF") == true)
+    }
+
+    @Test
+    fun unifiedDocumentEngineSplitsMergesListsAndTransformsCrossParagraph() {
+        val baseDoc = DocxDocumentModel(
+            title = "Unified",
+            blocks = listOf(
+                DocBlock.Paragraph(
+                    style = ParagraphStyle.HEADING_1,
+                    runs = listOf(TextRun(text = "عنوان", fontFamily = "Cairo", fontSizePt = 22f, isBold = true)),
+                ),
+                DocBlock.Paragraph(
+                    listType = ListType.BULLET,
+                    runs = listOf(TextRun(text = "بند أول", fontFamily = "Cairo", fontSizePt = 14f)),
+                ),
+                DocBlock.Table(
+                    rows = listOf(TableRow(cells = listOf(TableCell()))),
+                ),
+                DocBlock.Paragraph(
+                    runs = listOf(TextRun(text = "بعد الجدول", fontFamily = "Cairo", fontSizePt = 14f)),
+                ),
+            ),
+        )
+
+        val segments = UnifiedDocumentEngine.segmentize(baseDoc.blocks)
+        assertEquals(3, segments.size) // TextFlow, TableBlock, TextFlow
+        val firstFlow = segments.first() as DocumentSegment.TextFlow
+        assertEquals("عنوان\nبند أول", firstFlow.combinedText)
+
+        // Heading Enter switches new line to NORMAL
+        val headingSplit = UnifiedDocumentEngine.applyFlowEdit(baseDoc, firstFlow, "عنوان\n\nبند أول")
+        val splitParas = headingSplit.blocks.filterIsInstance<DocBlock.Paragraph>()
+        assertEquals(ParagraphStyle.HEADING_1, splitParas[0].style)
+        assertEquals(ParagraphStyle.NORMAL, splitParas[1].style)
+
+        // Bullet Enter auto-continues BULLET
+        val bulletContinued = UnifiedDocumentEngine.applyFlowEdit(baseDoc, firstFlow, "عنوان\nبند أول\nبند ثان")
+        val bulletParas = bulletContinued.blocks.filterIsInstance<DocBlock.Paragraph>()
+        assertEquals(ListType.BULLET, bulletParas[1].listType)
+        assertEquals(ListType.BULLET, bulletParas[2].listType)
+
+        // Backspace across newline merges paragraphs seamlessly
+        val merged = UnifiedDocumentEngine.applyFlowEdit(baseDoc, firstFlow, "عنوانبند أول")
+        val mergedFlow = UnifiedDocumentEngine.segmentize(merged.blocks).first() as DocumentSegment.TextFlow
+        assertEquals(1, mergedFlow.paragraphs.size)
+        assertEquals("عنوانبند أول", mergedFlow.combinedText)
+
+        // Cross-paragraph run transform (bold part of para 0 + para 1)
+        val crossTransformed = UnifiedDocumentEngine.applyRunTransformInFlow(
+            doc = baseDoc,
+            flow = firstFlow,
+            selection = TextRange(3, 9), // spans across '\n'
+        ) { it.copy(isUnderline = true) }
+        val cf = UnifiedDocumentEngine.segmentize(crossTransformed.blocks).first() as DocumentSegment.TextFlow
+        assertTrue(cf.paragraphs[0].runs.any { it.isUnderline })
+        assertTrue(cf.paragraphs[1].runs.any { it.isUnderline })
+        assertTrue(cf.paragraphs[1].runs.any { !it.isUnderline })
     }
 
     private fun deflateZlib(data: ByteArray): ByteArray {
