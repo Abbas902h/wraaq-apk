@@ -1,0 +1,21 @@
+<resources>
+    <string name="app_name">وراق</string>
+    <string name="app_tagline">محرر مستندات DOCX واستوديو الخطوط</string>
+    <string name="nav_documents">المستندات</string>
+    <string name="nav_fonts">الخطوط</string>
+    <string name="action_new_document">مستند جديد</string>
+    <string name="action_import_docx">استيراد DOCX</string>
+    <string name="action_import_font">استيراد خط</string>
+    <string name="action_export_pdf">تصدير PDF</string>
+    <string name="action_export_docx">تصدير DOCX</string>
+    <string name="action_share">مشاركة</string>
+    <string name="action_save_to_device">حفظ على الجهاز</string>
+    <string name="action_apply_font_all">تطبيق الخط على المستند بالكامل</string>
+    <string name="action_undo">تراجع</string>
+    <string name="action_redo">إعادة</string>
+    <string name="action_find_replace">بحث واستبدال</string>
+    <string name="action_page_setup">إعداد الصفحة</string>
+    <string name="action_back">رجوع</string>
+    <string name="cd_app_hero">مكتب وراق لتحرير المستندات</string>
+    <string name="cd_fonts_illustration">استوديو الخطوط المخصصة</string>
+</resources>

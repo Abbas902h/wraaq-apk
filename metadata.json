@@ -1,0 +1,6 @@
+{
+  "name": "وراق",
+  "description": "محرر مستندات DOCX متكامل مع دعم إضافة الخطوط المخصصة (TTF و OTF و WOFF و WOFF2) وتصدير DOCX و PDF بنفس التنسيقات والخطوط الأصلية.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
