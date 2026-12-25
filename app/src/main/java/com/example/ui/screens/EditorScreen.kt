@@ -592,18 +592,20 @@ fun EditorScreen(
                 .fillMaxWidth()
                 .background(if (uiState.pageViewMode) MaterialTheme.colorScheme.background else paperTintColor),
         ) {
-            val containerWidthDp = maxWidth
+            val safeContainerWidth = maxWidth.value.takeIf { it.isFinite() && it > 0f } ?: 360f
             val ps = doc.pageSetup
-            val paperWidthPt = ps.effectiveWidthPt.coerceAtLeast(200f)
-            val paperHeightPt = ps.effectiveHeightPt.coerceAtLeast(280f)
-            val baseFitScale = ((containerWidthDp.value - 24f).coerceAtLeast(240f) / paperWidthPt)
-            val displayScale = (baseFitScale * uiState.zoomScale).coerceIn(0.45f, 1.55f)
-            val sheetWidthDp = (paperWidthPt * displayScale).coerceAtMost(containerWidthDp.value - 12f).dp
-            val sheetMinHeightDp = (paperHeightPt * displayScale).dp
-            val marginTopDp = (ps.marginTopPt * displayScale).coerceIn(18f, 64f).dp
-            val marginBottomDp = (ps.marginBottomPt * displayScale).coerceIn(22f, 64f).dp
-            val marginLeftDp = (ps.marginLeftPt * displayScale).coerceIn(16f, 52f).dp
-            val marginRightDp = (ps.marginRightPt * displayScale).coerceIn(16f, 52f).dp
+            val paperWidthPt = ps.effectiveWidthPt.takeIf { it.isFinite() && it >= 200f } ?: 595f
+            val paperHeightPt = ps.effectiveHeightPt.takeIf { it.isFinite() && it >= 280f } ?: 842f
+            val safeZoom = uiState.zoomScale.takeIf { it.isFinite() }?.coerceIn(0.6f, 2.0f) ?: 1.0f
+            val baseFitScale = ((safeContainerWidth - 24f).coerceAtLeast(180f) / paperWidthPt)
+            val displayScale = (baseFitScale * safeZoom).coerceIn(0.35f, 1.55f)
+            val maxAllowedSheetWidth = (safeContainerWidth - 12f).coerceAtLeast(180f)
+            val sheetWidthDp = (paperWidthPt * displayScale).coerceIn(180f, maxAllowedSheetWidth).dp
+            val sheetMinHeightDp = (paperHeightPt * displayScale).coerceAtLeast(220f).dp
+            val marginTopDp = (ps.marginTopPt * displayScale).coerceIn(16f, 64f).dp
+            val marginBottomDp = (ps.marginBottomPt * displayScale).coerceIn(20f, 64f).dp
+            val marginLeftDp = (ps.marginLeftPt * displayScale).coerceIn(14f, 52f).dp
+            val marginRightDp = (ps.marginRightPt * displayScale).coerceIn(14f, 52f).dp
 
             if (uiState.pageViewMode) {
                 // ---- TRUE GOOGLE DOCS PAGINATED PRINT LAYOUT (Real A4/Letter/A5 Pages!) ----
@@ -1437,27 +1439,61 @@ private fun UnifiedTextFlowEditor(
         }
     }
 
-    var textLayout by remember(flow.key) { mutableStateOf<TextLayoutResult?>(null) }
+    var textLayout by remember(flow.key, isEditMode) { mutableStateOf<TextLayoutResult?>(null) }
 
-    val styledAnnotated = remember(flow.paragraphs, findQuery, findMatchCase, fonts, zoomScale) {
-        buildStyledFlowAnnotatedString(
-            raw = combinedText,
-            paragraphs = flow.paragraphs,
-            findQuery = findQuery,
-            findMatchCase = findMatchCase,
-            zoomScale = zoomScale,
-            fontManager = fontManager,
-            fonts = fonts,
-        )
+    val safeZoom = zoomScale.takeIf { it.isFinite() }?.coerceIn(0.6f, 2.0f) ?: 1.0f
+
+    // Full AnnotatedString (with ParagraphStyle) for lightweight Read-mode Text rendering
+    val readStyledAnnotated = remember(flow.paragraphs, findQuery, findMatchCase, fonts, safeZoom) {
+        runCatching {
+            buildStyledFlowAnnotatedString(
+                raw = combinedText,
+                paragraphs = flow.paragraphs,
+                findQuery = findQuery,
+                findMatchCase = findMatchCase,
+                zoomScale = safeZoom,
+                fontManager = fontManager,
+                fonts = fonts,
+                includeParagraphStyles = true,
+            )
+        }.getOrElse { AnnotatedString(combinedText) }
     }
 
-    val visualTransformation = remember(styledAnnotated) {
-        VisualTransformation { TransformedText(styledAnnotated, OffsetMapping.Identity) }
+    // Crash-proof VisualTransformation for BasicTextField:
+    // ALWAYS operates on `input.text` directly (guaranteed exact length match with OffsetMapping.Identity)
+    // and omits ParagraphStyle inside BasicTextField to prevent MultiParagraph/OEM Compose crashes!
+    val visualTransformation = remember(flow.paragraphs, findQuery, findMatchCase, fonts, safeZoom, combinedText) {
+        VisualTransformation { input ->
+            val rawInput = input.text
+            if (rawInput != combinedText || rawInput.isEmpty()) {
+                return@VisualTransformation TransformedText(input, OffsetMapping.Identity)
+            }
+            val transformed = runCatching {
+                buildStyledFlowAnnotatedString(
+                    raw = rawInput,
+                    paragraphs = flow.paragraphs,
+                    findQuery = findQuery,
+                    findMatchCase = findMatchCase,
+                    zoomScale = safeZoom,
+                    fontManager = fontManager,
+                    fonts = fonts,
+                    includeParagraphStyles = false,
+                )
+            }.getOrElse { input }
+            if (transformed.length != rawInput.length) {
+                TransformedText(input, OffsetMapping.Identity)
+            } else {
+                TransformedText(transformed, OffsetMapping.Identity)
+            }
+        }
     }
 
     val firstParagraph = flow.paragraphs.firstOrNull()
     val layoutDir = if (firstParagraph?.isRtl != false) LayoutDirection.Rtl else LayoutDirection.Ltr
     val baseFontFamily = fontManager.getComposeFontFamily(firstParagraph?.dominantFont ?: "Cairo", fonts)
+    val baseFontSize = ((firstParagraph?.dominantSizePt ?: 14f) * safeZoom).takeIf { it.isFinite() }?.coerceIn(8f, 72f) ?: 14f
+    val baseLineHeight = (baseFontSize * ((firstParagraph?.lineSpacingMultiplier ?: 1.35f).coerceIn(1.0f, 2.5f)))
+        .takeIf { it.isFinite() }?.coerceIn(baseFontSize + 2f, 120f) ?: (baseFontSize * 1.35f)
     val density = LocalDensity.current
     val accentColor = MaterialTheme.colorScheme.primary
     val ruleColor = Color(0xFFC8C2B4)
@@ -1492,50 +1528,72 @@ private fun UnifiedTextFlowEditor(
             val decoModifier = Modifier
                 .fillMaxWidth()
                 .drawBehind {
-                    if (layout == null) return@drawBehind
-                    val docLen = layout.layoutInput.text.length
-                    flow.paragraphs.forEachIndexed { pIdx, p ->
-                        val range = flow.paragraphRanges.getOrNull(pIdx) ?: return@forEachIndexed
-                        if (p.shadingHex == null && !p.hasStartAccentBorder && !p.hasBottomBorder) return@forEachIndexed
+                    val activeLayout = layout ?: return@drawBehind
+                    if (activeLayout.lineCount <= 0) return@drawBehind
+                    val docLen = activeLayout.layoutInput.text.length
+                    val maxLineIdx = activeLayout.lineCount - 1
+                    runCatching {
+                        flow.paragraphs.forEachIndexed { pIdx, p ->
+                            val range = flow.paragraphRanges.getOrNull(pIdx) ?: return@forEachIndexed
+                            if (p.shadingHex == null && !p.hasStartAccentBorder && !p.hasBottomBorder) return@forEachIndexed
+                            if (range.first > docLen) return@forEachIndexed
 
-                        val safeStart = range.first.coerceIn(0, docLen)
-                        val safeEnd = (if (range.isEmpty()) range.first else range.last).coerceIn(0, docLen)
-                        val startLine = layout.getLineForOffset(safeStart)
-                        val endLine = layout.getLineForOffset(safeEnd)
-                        val topY = layout.getLineTop(startLine)
-                        val bottomY = layout.getLineBottom(endLine)
+                            val safeStart = range.first.coerceIn(0, docLen)
+                            val safeEnd = (if (range.isEmpty()) range.first else range.last).coerceIn(safeStart, docLen)
+                            val startLine = activeLayout.getLineForOffset(safeStart).coerceIn(0, maxLineIdx)
+                            val endLine = activeLayout.getLineForOffset(safeEnd).coerceIn(startLine, maxLineIdx)
+                            val topY = activeLayout.getLineTop(startLine)
+                            val bottomY = activeLayout.getLineBottom(endLine)
+                            if (!topY.isFinite() || !bottomY.isFinite()) return@forEachIndexed
 
-                        p.shadingHex?.let { hex ->
-                            val shade = parseHexColorSafe(hex, Color.Transparent)
-                            if (shade != Color.Transparent) {
+                            p.shadingHex?.let { hex ->
+                                val shade = parseHexColorSafe(hex, Color.Transparent)
+                                if (shade != Color.Transparent) {
+                                    drawRect(
+                                        color = shade,
+                                        topLeft = Offset(-6f, topY - 2f),
+                                        size = Size(size.width + 12f, (bottomY - topY).coerceAtLeast(4f) + 4f),
+                                    )
+                                }
+                            }
+                            if (p.hasStartAccentBorder) {
+                                val barW = with(density) { 3.dp.toPx() }
+                                val barX = if (p.isRtl) size.width - barW else 0f
                                 drawRect(
-                                    color = shade,
-                                    topLeft = Offset(-6f, topY - 2f),
-                                    size = Size(size.width + 12f, (bottomY - topY) + 4f),
+                                    color = accentColor,
+                                    topLeft = Offset(barX, topY + 2f),
+                                    size = Size(barW, (bottomY - topY - 4f).coerceAtLeast(10f)),
+                                )
+                            }
+                            if (p.hasBottomBorder) {
+                                val isRuleOnly = p.textRunsOnly().all { it.text.isEmpty() }
+                                val lineY = if (isRuleOnly) (topY + bottomY) / 2f else bottomY + 3f
+                                drawLine(
+                                    color = ruleColor,
+                                    start = Offset(0f, lineY),
+                                    end = Offset(size.width, lineY),
+                                    strokeWidth = with(density) { if (isRuleOnly) 1.25.dp.toPx() else 1.dp.toPx() },
                                 )
                             }
                         }
-                        if (p.hasStartAccentBorder) {
-                            val barW = with(density) { 3.dp.toPx() }
-                            val barX = if (p.isRtl) size.width - barW else 0f
-                            drawRect(
-                                color = accentColor,
-                                topLeft = Offset(barX, topY + 2f),
-                                size = Size(barW, (bottomY - topY - 4f).coerceAtLeast(10f)),
-                            )
-                        }
-                        if (p.hasBottomBorder) {
-                            val isRuleOnly = p.textRunsOnly().all { it.text.isEmpty() }
-                            val lineY = if (isRuleOnly) (topY + bottomY) / 2f else bottomY + 3f
-                            drawLine(
-                                color = ruleColor,
-                                start = Offset(0f, lineY),
-                                end = Offset(size.width, lineY),
-                                strokeWidth = with(density) { if (isRuleOnly) 1.25.dp.toPx() else 1.dp.toPx() },
-                            )
-                        }
                     }
                 }
+
+            val baseTextStyle = TextStyle(
+                fontFamily = baseFontFamily,
+                fontSize = baseFontSize.sp,
+                lineHeight = baseLineHeight.sp,
+                textAlign = when (firstParagraph?.alignment) {
+                    ParagraphAlignment.CENTER -> TextAlign.Center
+                    ParagraphAlignment.LEFT -> TextAlign.Left
+                    ParagraphAlignment.JUSTIFY -> if (isEditMode) {
+                        if (firstParagraph.isRtl) TextAlign.Right else TextAlign.Left
+                    } else TextAlign.Justify
+                    else -> TextAlign.Right
+                },
+                textDirection = if (firstParagraph?.isRtl != false) TextDirection.Rtl else TextDirection.Ltr,
+                color = Color(0xFF1A2124),
+            )
 
             if (!isEditMode) {
                 // Lightweight Text rendering in Read Mode -> instant 120 fps scrolling on massive files!
@@ -1543,20 +1601,8 @@ private fun UnifiedTextFlowEditor(
                     flow.paragraphs.flatMap { it.runs }.firstOrNull { !it.linkUrl.isNullOrBlank() }?.linkUrl
                 }
                 Text(
-                    text = styledAnnotated,
-                    style = TextStyle(
-                        fontFamily = baseFontFamily,
-                        fontSize = ((firstParagraph?.dominantSizePt ?: 14f) * zoomScale).sp,
-                        lineHeight = ((firstParagraph?.dominantSizePt ?: 14f) * (firstParagraph?.lineSpacingMultiplier ?: 1.35f) * zoomScale).sp,
-                        textAlign = when (firstParagraph?.alignment) {
-                            ParagraphAlignment.CENTER -> TextAlign.Center
-                            ParagraphAlignment.LEFT -> TextAlign.Left
-                            ParagraphAlignment.JUSTIFY -> TextAlign.Justify
-                            else -> TextAlign.Right
-                        },
-                        textDirection = if (firstParagraph?.isRtl != false) TextDirection.Rtl else TextDirection.Ltr,
-                        color = Color(0xFF1A2124),
-                    ),
+                    text = readStyledAnnotated,
+                    style = baseTextStyle,
                     onTextLayout = { textLayout = it },
                     modifier = decoModifier.then(
                         if (firstLinkUrl != null) Modifier.clickable { onOpenLink(firstLinkUrl) }
@@ -1564,6 +1610,9 @@ private fun UnifiedTextFlowEditor(
                     ),
                 )
             } else {
+                val hasListItems = remember(flow.paragraphs) {
+                    flow.paragraphs.any { it.listType != ListType.NONE }
+                }
                 BasicTextField(
                     value = tfv,
                     onValueChange = { updated ->
@@ -1572,23 +1621,12 @@ private fun UnifiedTextFlowEditor(
                         if (textChanged) onTextAndSelectionChange(updated.text, updated.selection)
                         else onSelectionOnlyChange(updated.selection)
                     },
-                    textStyle = TextStyle(
-                        fontFamily = baseFontFamily,
-                        fontSize = ((firstParagraph?.dominantSizePt ?: 14f) * zoomScale).sp,
-                        lineHeight = ((firstParagraph?.dominantSizePt ?: 14f) * (firstParagraph?.lineSpacingMultiplier ?: 1.35f) * zoomScale).sp,
-                        textAlign = when (firstParagraph?.alignment) {
-                            ParagraphAlignment.CENTER -> TextAlign.Center
-                            ParagraphAlignment.LEFT -> TextAlign.Left
-                            ParagraphAlignment.JUSTIFY -> TextAlign.Justify
-                            else -> TextAlign.Right
-                        },
-                        textDirection = if (firstParagraph?.isRtl != false) TextDirection.Rtl else TextDirection.Ltr,
-                        color = Color(0xFF1A2124),
-                    ),
+                    textStyle = baseTextStyle,
                     visualTransformation = visualTransformation,
                     cursorBrush = SolidColor(accentColor),
                     onTextLayout = { textLayout = it },
                     modifier = decoModifier
+                        .padding(start = if (hasListItems) 24.dp else 0.dp)
                         .onFocusChanged { if (it.isFocused) onFocus(tfv.selection) }
                         .testTag("editor_unified_text_field"),
                     decorationBox = { inner ->
@@ -1598,7 +1636,7 @@ private fun UnifiedTextFlowEditor(
                                     text = "ابدأ الكتابة هنا…",
                                     style = TextStyle(
                                         fontFamily = baseFontFamily,
-                                        fontSize = (15f * zoomScale).sp,
+                                        fontSize = (15f * safeZoom).coerceIn(10f, 36f).sp,
                                         color = Color(0xFFA0A7AB),
                                         textAlign = if (firstParagraph?.isRtl != false) TextAlign.Right else TextAlign.Left,
                                     ),
@@ -1612,20 +1650,25 @@ private fun UnifiedTextFlowEditor(
             }
 
             // Bullet/Number labels & interactive Checklist checkboxes aligned via TextLayoutResult
-            if (layout != null) {
+            if (layout != null && layout.lineCount > 0 && !isEditMode) {
                 val docLen = layout.layoutInput.text.length
+                val maxLineIdx = layout.lineCount - 1
                 flow.paragraphs.forEachIndexed { pIdx, p ->
                     val range = flow.paragraphRanges.getOrNull(pIdx) ?: return@forEachIndexed
-                    val safeOffset = range.first.coerceIn(0, docLen)
-                    val lineIdx = layout.getLineForOffset(safeOffset)
-                    val lineTopPx = layout.getLineTop(lineIdx)
-                    val indentOffsetPx = with(density) { (p.indentStartPt.coerceIn(0f, 96f) * 0.65f * zoomScale).dp.roundToPx() }
+                    if (range.first > docLen) return@forEachIndexed
+                    val lineTopPx = runCatching {
+                        val safeOffset = range.first.coerceIn(0, docLen)
+                        val lineIdx = layout.getLineForOffset(safeOffset).coerceIn(0, maxLineIdx)
+                        layout.getLineTop(lineIdx)
+                    }.getOrNull() ?: return@forEachIndexed
+                    if (!lineTopPx.isFinite()) return@forEachIndexed
+                    val indentOffsetPx = with(density) { (p.indentStartPt.coerceIn(0f, 96f) * 0.65f * safeZoom).dp.roundToPx() }
 
                     if (p.listType == ListType.CHECKLIST) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopStart)
-                                .offset { IntOffset(x = indentOffsetPx - 6, y = lineTopPx.roundToInt() - 4) }
+                                .offset { IntOffset(x = (indentOffsetPx - 6).coerceAtLeast(0), y = (lineTopPx.roundToInt() - 4).coerceAtLeast(0)) }
                                 .clip(CircleShape)
                                 .clickable { onToggleChecklist(p.id) }
                                 .padding(2.dp),
@@ -1635,7 +1678,7 @@ private fun UnifiedTextFlowEditor(
                                 else Icons.Outlined.CheckBoxOutlineBlank,
                                 contentDescription = if (p.isChecked) "مهمة مكتملة" else "مهمة غير مكتملة",
                                 tint = accentColor,
-                                modifier = Modifier.size((18f * zoomScale).coerceIn(15f, 24f).dp),
+                                modifier = Modifier.size((18f * safeZoom).coerceIn(15f, 24f).dp),
                             )
                         }
                     } else {
@@ -1645,13 +1688,60 @@ private fun UnifiedTextFlowEditor(
                             text = marker,
                             style = TextStyle(
                                 fontFamily = markerFont,
-                                fontSize = (p.dominantSizePt * zoomScale).sp,
+                                fontSize = (p.dominantSizePt * safeZoom).coerceIn(8f, 72f).sp,
                                 fontWeight = FontWeight.Bold,
                                 color = accentColor,
                             ),
                             modifier = Modifier
                                 .align(Alignment.TopStart)
-                                .offset { IntOffset(x = indentOffsetPx, y = lineTopPx.roundToInt()) },
+                                .offset { IntOffset(x = indentOffsetPx.coerceAtLeast(0), y = lineTopPx.roundToInt().coerceAtLeast(0)) },
+                        )
+                    }
+                }
+            } else if (layout != null && layout.lineCount > 0 && isEditMode) {
+                // In Edit Mode only show checklist toggle chips / bullets safely without crashing on transient text changes
+                val docLen = layout.layoutInput.text.length
+                val maxLineIdx = layout.lineCount - 1
+                flow.paragraphs.forEachIndexed { pIdx, p ->
+                    if (p.listType == ListType.NONE) return@forEachIndexed
+                    val range = flow.paragraphRanges.getOrNull(pIdx) ?: return@forEachIndexed
+                    if (range.first > docLen) return@forEachIndexed
+                    val lineTopPx = runCatching {
+                        val safeOffset = range.first.coerceIn(0, docLen)
+                        val lineIdx = layout.getLineForOffset(safeOffset).coerceIn(0, maxLineIdx)
+                        layout.getLineTop(lineIdx)
+                    }.getOrNull() ?: return@forEachIndexed
+                    if (!lineTopPx.isFinite()) return@forEachIndexed
+                    if (p.listType == ListType.CHECKLIST) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .offset { IntOffset(x = 0, y = lineTopPx.roundToInt().coerceAtLeast(0)) }
+                                .clip(CircleShape)
+                                .clickable { onToggleChecklist(p.id) }
+                                .padding(2.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (p.isChecked) Icons.Outlined.CheckBox
+                                else Icons.Outlined.CheckBoxOutlineBlank,
+                                contentDescription = if (p.isChecked) "مهمة مكتملة" else "مهمة غير مكتملة",
+                                tint = accentColor,
+                                modifier = Modifier.size((18f * safeZoom).coerceIn(15f, 24f).dp),
+                            )
+                        }
+                    } else {
+                        val marker = listMarkers.getOrNull(pIdx) ?: return@forEachIndexed
+                        Text(
+                            text = marker,
+                            style = TextStyle(
+                                fontFamily = baseFontFamily,
+                                fontSize = baseFontSize.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = accentColor,
+                            ),
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .offset { IntOffset(x = 0, y = lineTopPx.roundToInt().coerceAtLeast(0)) },
                         )
                     }
                 }
@@ -1668,8 +1758,10 @@ private fun buildStyledFlowAnnotatedString(
     zoomScale: Float,
     fontManager: FontManager,
     fonts: List<ResolvedFont>,
+    includeParagraphStyles: Boolean,
 ): AnnotatedString {
     if (raw.isEmpty() || paragraphs.isEmpty()) return AnnotatedString(raw)
+    val safeZoom = zoomScale.takeIf { it.isFinite() }?.coerceIn(0.6f, 2.0f) ?: 1.0f
 
     return buildAnnotatedString {
         append(raw)
@@ -1684,15 +1776,17 @@ private fun buildStyledFlowAnnotatedString(
                 (cursor + pTextLen).coerceIn(pStart, raw.length)
             }
 
-            if (pEnd > pStart) {
-                val baseIndentSp = (p.indentStartPt.coerceIn(0f, 96f) * 0.65f * zoomScale).sp
+            if (includeParagraphStyles && pEnd > pStart) {
+                val baseIndentSp = (p.indentStartPt.coerceIn(0f, 96f) * 0.65f * safeZoom).sp
                 val listGutterSp = when (p.listType) {
-                    ListType.CHECKLIST -> (24f * zoomScale).sp
-                    ListType.BULLET, ListType.NUMBERED -> (22f * zoomScale).sp
+                    ListType.CHECKLIST -> (24f * safeZoom).sp
+                    ListType.BULLET, ListType.NUMBERED -> (22f * safeZoom).sp
                     ListType.NONE -> 0.sp
                 }
                 val accentPadSp = if (p.hasStartAccentBorder) 10.sp else 0.sp
-                val totalIndent = (baseIndentSp.value + listGutterSp.value + accentPadSp.value).sp
+                val totalIndent = (baseIndentSp.value + listGutterSp.value + accentPadSp.value).coerceIn(0f, 120f).sp
+                val safeLineH = (p.dominantSizePt.coerceIn(8f, 72f) * p.lineSpacingMultiplier.coerceIn(1.0f, 2.5f) * safeZoom)
+                    .takeIf { it.isFinite() }?.coerceIn(10f, 140f) ?: 20f
 
                 addStyle(
                     ComposeParagraphStyle(
@@ -1703,7 +1797,7 @@ private fun buildStyledFlowAnnotatedString(
                             ParagraphAlignment.RIGHT -> TextAlign.Right
                         },
                         textDirection = if (p.isRtl) TextDirection.Rtl else TextDirection.Ltr,
-                        lineHeight = (p.dominantSizePt * p.lineSpacingMultiplier * zoomScale).sp,
+                        lineHeight = safeLineH.sp,
                         textIndent = if (totalIndent.value > 0f) {
                             TextIndent(firstLine = totalIndent, restLine = totalIndent)
                         } else TextIndent.None,
@@ -1717,9 +1811,10 @@ private fun buildStyledFlowAnnotatedString(
             tRuns.forEach { run ->
                 val len = run.text.length
                 if (len <= 0 || runCursor >= raw.length) return@forEach
-                val rStart = runCursor
-                val rEnd = (runCursor + len).coerceAtMost(raw.length)
+                val rStart = runCursor.coerceIn(0, raw.length)
+                val rEnd = (runCursor + len).coerceIn(rStart, raw.length)
                 runCursor = rEnd
+                if (rEnd <= rStart) return@forEach
 
                 val isLink = !run.linkUrl.isNullOrBlank()
                 val isCheckedStrike = p.listType == ListType.CHECKLIST && p.isChecked
@@ -1735,11 +1830,11 @@ private fun buildStyledFlowAnnotatedString(
                     run.isSubscript -> BaselineShift.Subscript
                     else -> BaselineShift.None
                 }
-                val effectiveSize = if (run.isSuperscript || run.isSubscript) {
-                    (run.fontSizePt * 0.72f * zoomScale).coerceAtLeast(8f)
+                val effectiveSize = (if (run.isSuperscript || run.isSubscript) {
+                    run.fontSizePt * 0.72f * safeZoom
                 } else {
-                    (run.fontSizePt * zoomScale).coerceAtLeast(8f)
-                }
+                    run.fontSizePt * safeZoom
+                }).takeIf { it.isFinite() }?.coerceIn(8f, 72f) ?: 14f
 
                 addStyle(
                     SpanStyle(

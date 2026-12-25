@@ -230,26 +230,33 @@ class FontManager(
             it.familyName.equals(familyName, ignoreCase = true) ||
                 it.displayName.equals(familyName, ignoreCase = true)
         }
-        val defaultCairo = {
+        val defaultCairo: () -> FontFamily = {
             composeFontFamilyCache.getOrPut("cairo") {
-                FontFamily(Font(R.font.cairo, FontWeight.Normal))
+                runCatching { FontFamily(Font(R.font.cairo, FontWeight.Normal)) }
+                    .getOrDefault(FontFamily.SansSerif)
             }
         }
-        val ff = when {
-            match?.isBuiltIn == true && match.bundledResId != null -> {
-                FontFamily(Font(match.bundledResId, FontWeight.Normal))
+        val ff = runCatching {
+            when {
+                match?.isBuiltIn == true && match.bundledResId != null -> {
+                    FontFamily(Font(match.bundledResId, FontWeight.Normal))
+                }
+                match != null -> {
+                    val tf = runCatching { Typeface.createFromFile(match.sfntFilePath) }.getOrNull()
+                    if (tf != null) FontFamily(tf) else defaultCairo()
+                }
+                key.contains("amiri") -> composeFontFamilyCache.getOrPut("amiri") {
+                    runCatching { FontFamily(Font(R.font.amiri)) }.getOrDefault(defaultCairo())
+                }
+                key.contains("tajawal") -> composeFontFamilyCache.getOrPut("tajawal") {
+                    runCatching { FontFamily(Font(R.font.tajawal)) }.getOrDefault(defaultCairo())
+                }
+                key.contains("cairo") -> defaultCairo()
+                key.contains("serif") || key.contains("times") -> FontFamily.Serif
+                key.contains("mono") || key.contains("courier") -> FontFamily.Monospace
+                else -> defaultCairo()
             }
-            match != null -> {
-                val tf = runCatching { Typeface.createFromFile(match.sfntFilePath) }.getOrNull()
-                if (tf != null) FontFamily(tf) else defaultCairo()
-            }
-            key.contains("amiri") -> composeFontFamilyCache.getOrPut("amiri") { FontFamily(Font(R.font.amiri)) }
-            key.contains("tajawal") -> composeFontFamilyCache.getOrPut("tajawal") { FontFamily(Font(R.font.tajawal)) }
-            key.contains("cairo") -> defaultCairo()
-            key.contains("serif") || key.contains("times") -> FontFamily.Serif
-            key.contains("mono") || key.contains("courier") -> FontFamily.Monospace
-            else -> defaultCairo()
-        }
+        }.getOrDefault(FontFamily.SansSerif)
         composeFontFamilyCache[key] = ff
         return ff
     }

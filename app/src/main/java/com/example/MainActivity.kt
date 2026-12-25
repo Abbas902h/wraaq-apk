@@ -13,9 +13,15 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.FontDownload
@@ -49,6 +55,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.docx.DocumentTemplate
@@ -108,6 +115,12 @@ private fun WarraqRootApp(viewModel: WarraqViewModel) {
     val snackbarMsg by viewModel.snackbarMessage.collectAsStateWithLifecycle()
     val errorDialogMsg by viewModel.errorDialogMessage.collectAsStateWithLifecycle()
     val editorState by viewModel.editorState.collectAsStateWithLifecycle()
+    var lastCrashReport by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        val app = context.applicationContext as? WarraqApp
+        lastCrashReport = app?.consumeLastCrashReport()
+    }
 
     LaunchedEffect(snackbarMsg) {
         snackbarMsg?.let { msg ->
@@ -388,6 +401,43 @@ private fun WarraqRootApp(viewModel: WarraqViewModel) {
                     onClick = viewModel::clearErrorDialog,
                     modifier = Modifier.testTag("error_dialog_dismiss_button"),
                 ) { Text("حسناً") }
+            },
+        )
+    }
+
+    if (lastCrashReport != null) {
+        val report = lastCrashReport.orEmpty()
+        AlertDialog(
+            onDismissRequest = { lastCrashReport = null },
+            icon = {
+                Icon(
+                    Icons.Outlined.ErrorOutline,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                )
+            },
+            title = { Text("تقرير الإغلاق السابق") },
+            text = {
+                Text(
+                    text = report,
+                    fontSize = 11.sp,
+                    modifier = Modifier
+                        .heightIn(max = 260.dp)
+                        .verticalScroll(rememberScrollState()),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("warraq_crash", report))
+                        viewModel.showMessage("تم نسخ تقرير الخطأ")
+                        lastCrashReport = null
+                    }
+                ) { Text("نسخ وإغلاق") }
+            },
+            dismissButton = {
+                TextButton(onClick = { lastCrashReport = null }) { Text("إغلاق") }
             },
         )
     }

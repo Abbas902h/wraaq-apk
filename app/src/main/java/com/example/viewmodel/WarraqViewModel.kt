@@ -289,7 +289,20 @@ class WarraqViewModel(application: Application) : AndroidViewModel(application) 
 
         // Compute derived segments, pagination, outline, and stats off the main thread!
         val derived = withContext(Dispatchers.Default) {
-            computeDerivedState(model, findQuery = "", matchCase = false)
+            runCatching { computeDerivedState(model, findQuery = "", matchCase = false) }
+                .getOrElse {
+                    val safeSegs = runCatching { UnifiedDocumentEngine.segmentize(model.blocks) }.getOrDefault(emptyList())
+                    DerivedDocSnapshot(
+                        segments = safeSegs,
+                        pages = emptyList(),
+                        outline = emptyList(),
+                        wordCount = 0,
+                        charCount = 0,
+                        paraCount = model.blocks.size,
+                        usedFonts = setOf(model.lastKnownDefaultFont),
+                        findMatches = emptyList(),
+                    )
+                }
         }
         val firstFlow = derived.segments.filterIsInstance<DocumentSegment.TextFlow>().firstOrNull()
 
@@ -817,16 +830,16 @@ class WarraqViewModel(application: Application) : AndroidViewModel(application) 
                 lastTypingUndoTime = now
             }
         }
-        val newFirstKey = if (flow.blockIndices.isNotEmpty()) {
-            val idx = flow.blockIndices.first()
-            (updatedDoc.blocks.getOrNull(idx) as? DocBlock.Paragraph)?.let { "flow_${it.id}" } ?: flowKey
-        } else flowKey
-
+        // Preserve active flow key when structure is unchanged so BasicTextField never drops focus or mismatches state
+        val keepSameKey = flowKey
         _editorState.update {
             it.copy(
                 document = updatedDoc,
-                activeFlowKey = newFirstKey,
-                activeSelection = newSelection,
+                activeFlowKey = keepSameKey,
+                activeSelection = TextRange(
+                    newSelection.start.coerceIn(0, newText.length),
+                    newSelection.end.coerceIn(0, newText.length),
+                ),
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty(),
                 hasUnsavedChanges = updatedDoc !== doc || it.hasUnsavedChanges,

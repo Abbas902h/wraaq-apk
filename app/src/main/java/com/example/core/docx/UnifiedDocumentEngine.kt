@@ -104,12 +104,15 @@ object UnifiedDocumentEngine {
         val pendingParagraphs = mutableListOf<DocBlock.Paragraph>()
         var pendingChars = 0
 
+        var chunkCounter = 0
+
         fun flushTextFlow() {
             if (pendingParagraphs.isNotEmpty()) {
                 val firstId = pendingParagraphs.first().id
+                val cIdx = chunkCounter++
                 segments.add(
                     DocumentSegment.TextFlow(
-                        key = "flow_$firstId",
+                        key = "flow_${cIdx}_$firstId",
                         blockIndices = pendingIndices.toList(),
                         paragraphs = pendingParagraphs.toList(),
                     )
@@ -140,7 +143,7 @@ object UnifiedDocumentEngine {
                         imgRuns.forEachIndexed { iIdx, img ->
                             segments.add(
                                 DocumentSegment.InlineImage(
-                                    key = "img_${block.id}_$iIdx",
+                                    key = "img_${idx}_${block.id}_$iIdx",
                                     blockIndex = idx,
                                     paragraph = block,
                                     imageRun = img,
@@ -155,11 +158,11 @@ object UnifiedDocumentEngine {
                 }
                 is DocBlock.Table -> {
                     flushTextFlow()
-                    segments.add(DocumentSegment.TableBlock("tbl_${block.id}", idx, block))
+                    segments.add(DocumentSegment.TableBlock("tbl_${idx}_${block.id}", idx, block))
                 }
                 is DocBlock.PageBreak -> {
                     flushTextFlow()
-                    segments.add(DocumentSegment.PageBreakBlock("brk_${block.id}", idx, block))
+                    segments.add(DocumentSegment.PageBreakBlock("brk_${idx}_${block.id}", idx, block))
                 }
             }
         }
@@ -181,12 +184,15 @@ object UnifiedDocumentEngine {
         val pendingParagraphs = mutableListOf<DocBlock.Paragraph>()
         var pendingChars = 0
 
+        var chunkCounter = 0
+
         fun flushTextFlow() {
             if (pendingParagraphs.isNotEmpty()) {
                 val firstId = pendingParagraphs.first().id
+                val cIdx = chunkCounter++
                 segments.add(
                     DocumentSegment.TextFlow(
-                        key = "flow_$firstId",
+                        key = "flow_${cIdx}_$firstId",
                         blockIndices = pendingIndices.toList(),
                         paragraphs = pendingParagraphs.toList(),
                     )
@@ -217,7 +223,7 @@ object UnifiedDocumentEngine {
                         imgRuns.forEachIndexed { iIdx, img ->
                             segments.add(
                                 DocumentSegment.InlineImage(
-                                    key = "img_${block.id}_$iIdx",
+                                    key = "img_${idx}_${block.id}_$iIdx",
                                     blockIndex = idx,
                                     paragraph = block,
                                     imageRun = img,
@@ -233,11 +239,11 @@ object UnifiedDocumentEngine {
                 }
                 is DocBlock.Table -> {
                     flushTextFlow()
-                    segments.add(DocumentSegment.TableBlock("tbl_${block.id}", idx, block))
+                    segments.add(DocumentSegment.TableBlock("tbl_${idx}_${block.id}", idx, block))
                 }
                 is DocBlock.PageBreak -> {
                     flushTextFlow()
-                    segments.add(DocumentSegment.PageBreakBlock("brk_${block.id}", idx, block))
+                    segments.add(DocumentSegment.PageBreakBlock("brk_${idx}_${block.id}", idx, block))
                 }
             }
         }
@@ -522,14 +528,15 @@ object UnifiedDocumentEngine {
 
         // Apply only to exact character slices inside [selection.min, selection.max)
         flow.paragraphs.forEachIndexed { pIdx, p ->
-            val pRange = flow.paragraphRanges[pIdx]
+            val pRange = flow.paragraphRanges.getOrNull(pIdx) ?: return@forEachIndexed
             val overlapStart = maxOf(selection.min, pRange.first)
             val overlapEnd = minOf(selection.max, pRange.last + 1)
             if (overlapStart >= overlapEnd) return@forEachIndexed
 
-            val localStart = overlapStart - pRange.first
-            val localEnd = overlapEnd - pRange.first
-            val blockIdx = flow.blockIndices[pIdx]
+            val localStart = (overlapStart - pRange.first).coerceAtLeast(0)
+            val localEnd = (overlapEnd - pRange.first).coerceAtLeast(localStart)
+            val blockIdx = flow.blockIndices.getOrNull(pIdx) ?: return@forEachIndexed
+            if (blockIdx !in mutableBlocks.indices) return@forEachIndexed
             mutableBlocks[blockIdx] = p.copy(
                 runs = transformRunsSlice(p.runs, localStart, localEnd, transform)
             )
@@ -547,7 +554,8 @@ object UnifiedDocumentEngine {
         val mutableBlocks = doc.blocks.toMutableList()
         for (pIdx in touched) {
             val blockIdx = flow.blockIndices.getOrNull(pIdx) ?: continue
-            val p = mutableBlocks.getOrNull(blockIdx) as? DocBlock.Paragraph ?: continue
+            if (blockIdx !in mutableBlocks.indices) continue
+            val p = mutableBlocks[blockIdx] as? DocBlock.Paragraph ?: continue
             mutableBlocks[blockIdx] = transform(p)
         }
         return doc.copy(blocks = mutableBlocks)
